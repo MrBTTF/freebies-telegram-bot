@@ -7,6 +7,10 @@ CREATE TABLE IF NOT EXISTS `subscribers` (
 CREATE TABLE IF NOT EXISTS `fetch_logs` (
     `id` INTEGER PRIMARY KEY AUTOINCREMENT,
     'created_at' DATETIME DEFAULT CURRENT_TIMESTAMP,
+    'state' TEXT CHECK (`state` IN (
+        'READY', 'ENRICHING', 'READY_FOR_DELIVERY', 'DELIVERING', 'PROCESSED', 'FAILED'
+        )
+    ) NOT NULL DEFAULT 'READY',
     'body' TEXT NULL, 
     'error' TEXT NULL
 );
@@ -16,6 +20,7 @@ CREATE TABLE IF NOT EXISTS `posts` (
     `fetch_id` INTEGER NOT NULL,
     'link' TEXT NOT NULL UNIQUE,
     'title' TEXT NULL,
+    'description' TEXT NULL,
     'posted_at' DATETIME NOT NULL,
     'created_at' DATETIME DEFAULT CURRENT_TIMESTAMP
 );

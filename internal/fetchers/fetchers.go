@@ -2,14 +2,18 @@ package fetchers
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
+	"github.com/ollama/ollama/api"
 )
 
 const (
@@ -26,18 +30,19 @@ type Fetch struct {
 }
 
 type Link struct {
-	Link  string
-	Title string
-	Date  time.Time
+	Link        string
+	Title       string
+	Description string
+	Date        time.Time
 }
 
 type FetchStorage interface {
-	StoreFetch() (int64, error)
-	StoreBody(fetchId int64, body string) error
-	StoreError(fetchId int64, errorStr string) error
-	DeleteFetch(id int64) error
-	DeleteFetchesOlderThan(deadline time.Time) (int64, error)
-	StorePost(fetch_id int64, link, title string, postedAt time.Time) error
+	StoreFetch(ctx context.Context) (int64, error)
+	StoreBody(ctx context.Context, fetchId int64, body string) error
+	StoreError(ctx context.Context, fetchId int64, errorStr string) error
+	DeleteFetch(ctx context.Context, id int64) error
+	DeleteFetchesOlderThan(ctx context.Context, deadline time.Time) (int64, error)
+	StorePost(ctx context.Context, fetch_id int64, link, title, description string, postedAt time.Time) error
 }
 
 type FreeGameFindingsFetcher struct {
@@ -54,15 +59,15 @@ func NewFreeGameFindingsFetcher(url string, httpClient *http.Client, storage Fet
 	}
 }
 
-func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
-	fetchId, err := f.storage.StoreFetch()
+func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time) (Fetch, error) {
+	fetchId, err := f.storage.StoreFetch(ctx)
 	if err != nil {
 		return Fetch{}, fmt.Errorf("Error storing a fetch: %w", err)
 	}
 
 	req, err := http.NewRequest("GET", f.url, nil)
 	if err != nil {
-		if err := f.storage.StoreError(fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error making request: %w", err)
@@ -84,7 +89,7 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 
 	res, err := f.httpClient.Do(req)
 	if err != nil {
-		if err := f.storage.StoreError(fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error making request to Free Game Findings: %w", err)
@@ -92,7 +97,6 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		return Fetch{}, fmt.Errorf("status code error: %d %s", res.StatusCode, res.Status)
-
 	}
 
 	body, err := io.ReadAll(res.Body)
@@ -100,9 +104,9 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 		return Fetch{}, fmt.Errorf("Error reading body: %w", err)
 	}
 
-	err = f.storage.StoreBody(fetchId, string(body))
+	err = f.storage.StoreBody(ctx, fetchId, string(body))
 	if err != nil {
-		if err := f.storage.StoreError(fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error storing body for fetch '%d': %w", fetchId, err)
@@ -110,7 +114,7 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
-		if err := f.storage.StoreError(fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error reading response body from Free Game Findings: %w", err)
@@ -136,10 +140,20 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 			title, _ := post.Attr("post-title")
 			href, _ := post.Attr("content-href")
 
-			link := Link{href, title, date}
+			if !isLinkAllowed(href) {
+				return true
+			}
+
+			description := ""
+			// _, description, err := summarizeGamePage(ctx, href)
+			// if err != nil {
+			// 	log.Println(err)
+			// }
+
+			link := Link{href, title, description, date}
 			links = append(links, link)
 
-			err = f.storage.StorePost(fetchId, link.Link, link.Title, link.Date)
+			err = f.storage.StorePost(ctx, fetchId, link.Link, link.Title, link.Description, link.Date)
 			if err != nil {
 				log.Println(err)
 			}
@@ -148,12 +162,120 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 		})
 
 	if len(links) == 0 {
-		err := f.storage.DeleteFetch(fetchId)
+		err := f.storage.DeleteFetch(ctx, fetchId)
 		if err != nil {
 			log.Println(fmt.Errorf("Error deleting fetch id '%d': %w", fetchId, err))
 		}
 	}
 	return Fetch{fetchId, links}, nil
+}
+
+func summarizeGamePage(ctx context.Context, url string) (string, string, error) {
+	if strings.HasPrefix(url, "/r/") {
+		return "", "", nil // TODO: properly handle invalid links in fetchers module
+	}
+
+	client := http.Client{
+		Timeout: 30 * time.Second,
+	}
+	res, err := client.Get(url)
+	if err != nil {
+		return "", "", fmt.Errorf("scraping failed: %w", err)
+	}
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return "", "", fmt.Errorf("Error reading body: %w", err)
+	}
+
+	article := string(body)
+	article = stripHTML(article)
+
+	llmClient, err := api.ClientFromEnvironment()
+	if err != nil {
+		return "", "", err
+	}
+
+	systemPrompt := `You are a precise data extraction assistant. Your task is to extract video game details from store web pages.
+
+STRICT FIELD RULES:
+- "title": Name of the video game. Return "" if not found.
+- "genre": The gameplay genre or tags (e.g., "Action RPG", "FPS", "Strategy"). DO NOT use promo terms like "Giveaway", "Freebie", or "Discount" as genres. Return "" if no genre/tag is explicitly listed.
+- "description": A concise summary of what the game is about (1-2 short sentences concatenated by a dot). Return "" if not found.
+- "type_of_deal": The deal offer status (e.g., "100% OFF / Free", "75% OFF", "Free to Play", "Key Giveaway"). Return "" if not found.
+
+GENERAL RULES:
+- Extract ONLY facts directly stated in the text.
+- If a field is missing, ambiguous, or not found, set its value to "" (an empty string).`
+
+	userPrompt := fmt.Sprintf("Extract the game details from this web page text:\n\n%s", article)
+
+	noStream := false
+
+	req := &api.ChatRequest{
+		Model:  "glm4",
+		Format: json.RawMessage(`"json"`),
+		Messages: []api.Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
+		},
+		Stream: &noStream,
+	}
+
+	var summary struct {
+		Title       string `json:"title"`
+		Genre       string `json:"genre"`
+		Description string `json:"description"`
+		Discount    string `json:"type_of_deal"`
+	}
+
+	err = llmClient.Chat(ctx, req, func(resp api.ChatResponse) error {
+		fmt.Println(resp.Message.Content)
+		return json.Unmarshal([]byte(resp.Message.Content), &summary)
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("chat failed: %w", err)
+	}
+
+	description := fmt.Sprintf("%s\nGenre: %s\nDescription: %s\n", summary.Discount, summary.Genre, summary.Description)
+
+	return summary.Title, description, nil
+}
+
+func stripHTML(rawHTML string) string {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(rawHTML))
+	if err != nil {
+		return rawHTML
+	}
+
+	// Remove script, style, and metadata tags that leak JSON keys
+	doc.Find("script, style, noscript, svg, header, footer, nav").Each(func(i int, s *goquery.Selection) {
+		s.Remove()
+	})
+
+	return doc.Text() // Returns pure visible text
+}
+
+var rules = map[string]func(link string) bool{
+	"skip_amazon": func(link string) bool {
+		return !strings.Contains(link, "amazon.com")
+	},
+	"skip_reddit": func(link string) bool {
+		return !strings.HasPrefix(link, "/r/")
+	},
+	"skip_x_com": func(link string) bool {
+		return !strings.HasPrefix(link, "https://x.com")
+	},
+}
+
+func isLinkAllowed(link string) bool {
+	for name, isAllowed := range rules {
+		if !isAllowed(link) {
+			fmt.Printf("Link %s is filtered by rule %s\n", link, name)
+			return false
+		}
+	}
+	return true
 }
 
 type EpicGamesFetcher struct {

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	cloudflarebp "github.com/DaRealFreak/cloudflare-bp-go"
@@ -46,27 +48,27 @@ var args struct {
 type InspectStorage struct {
 }
 
-func (is *InspectStorage) StoreFetch() (int64, error) {
+func (is *InspectStorage) StoreFetch(ctx context.Context) (int64, error) {
 	return 0, nil
 }
 
-func (is *InspectStorage) StoreBody(fetchId int64, body string) error {
+func (is *InspectStorage) StoreBody(ctx context.Context, fetchId int64, body string) error {
 	return nil
 }
 
-func (is *InspectStorage) StoreError(fetchId int64, errorStr string) error {
+func (is *InspectStorage) StoreError(ctx context.Context, fetchId int64, errorStr string) error {
 	return nil
 }
 
-func (is *InspectStorage) DeleteFetch(id int64) error {
+func (is *InspectStorage) DeleteFetch(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (is *InspectStorage) DeleteFetchesOlderThan(deadline time.Time) (int64, error) {
+func (is *InspectStorage) DeleteFetchesOlderThan(ctx context.Context, deadline time.Time) (int64, error) {
 	return 0, nil
 }
 
-func (is *InspectStorage) StorePost(fetch_id int64, link string, title string, postedAt time.Time) error {
+func (is *InspectStorage) StorePost(ctx context.Context, fetch_id int64, link string, title, description string, postedAt time.Time) error {
 	return nil
 }
 
@@ -84,14 +86,49 @@ func main() {
 
 	fetcher := fetchers.NewFreeGameFindingsFetcher(args.Source, httpClient, storage)
 
-	fetch, err := fetcher.Fetch(args.Since.Time)
+	fetch, err := fetcher.Fetch(context.Background(), args.Since.Time)
 	if err != nil {
 		log.Fatalf("%s", err.Error())
 	}
 
-	fmt.Println("time\turl")
+	links := filterLinks(fetch.Links)
 
-	for _, link := range fetch.Links {
-		fmt.Printf("%s\t%s\n", link.Date, link.Link)
+	for _, link := range links {
+		fmt.Printf("Title:%s\n", link.Title)
+		fmt.Printf("Time:%s\n", link.Date)
+		fmt.Printf("Link:%s\n", link.Link)
+		fmt.Printf("Description:\n%s\n", link.Description)
 	}
+}
+
+func filterLinks(links []fetchers.Link) []fetchers.Link {
+	filteredLinks := []fetchers.Link{}
+	for _, link := range links {
+		if isLinkAllowed(link.Link) {
+			filteredLinks = append(filteredLinks, link)
+		}
+	}
+	return filteredLinks
+}
+
+var rules = map[string]func(link string) bool{
+	"skip_amazon": func(link string) bool {
+		return !strings.Contains(link, "amazon.com")
+	},
+	"skip_reddit": func(link string) bool {
+		return !strings.HasPrefix(link, "/r/")
+	},
+	"skip_x_com": func(link string) bool {
+		return !strings.HasPrefix(link, "https://x.com")
+	},
+}
+
+func isLinkAllowed(link string) bool {
+	for name, isAllowed := range rules {
+		if !isAllowed(link) {
+			fmt.Printf("Link %s is filtered by rule %s\n", link, name)
+			return false
+		}
+	}
+	return true
 }

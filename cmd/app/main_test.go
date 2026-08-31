@@ -70,7 +70,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func TestWatchNewPosts(t *testing.T) {
+func TestPostDelivery(t *testing.T) {
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, testRedditPage)
@@ -79,26 +79,27 @@ func TestWatchNewPosts(t *testing.T) {
 
 	mockClient := &http.Client{}
 
-	tgBot, err := bot.NewBot(storage, fetchers.NewFreeGameFindingsFetcher(httpServer.URL, mockClient, storage))
+	linkFetcher := fetchers.NewFreeGameFindingsFetcher(httpServer.URL, mockClient, storage)
+
+	tgBot, err := bot.NewBot(storage, linkFetcher)
 	if err != nil {
 		log.Fatalf("test setup failed: %s", err.Error())
 	}
 
-	ctx, cancelWatchNewPosts := context.WithCancel(context.Background())
-	defer cancelWatchNewPosts()
+	ctx := t.Context()
 
-	go tgBot.WatchNewPosts(ctx)
+	scheduler, err := worker.NewScheduler()
+	require.NoError(t, err)
+	err = scheduler.Add(ctx, worker.NewPostWatcher(worker.WatchInterval{Min: 1000 * time.Millisecond, Max: 1001 * time.Millisecond}, storage, linkFetcher))
+	require.NoError(t, err)
+	err = scheduler.Add(ctx, worker.NewPostDelivery(1*time.Second, tgBot, storage, linkFetcher))
+	require.NoError(t, err)
+	scheduler.Start()
 
 	testCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	for {
-		select {
-		case <-testCtx.Done():
-			t.Error("Timeout")
-			return
-		default:
-		}
 		row := conn.QueryRowContext(testCtx, `SELECT body, error FROM fetch_logs WHERE id = 1`)
 
 		var body, fetchError *string
@@ -109,21 +110,20 @@ func TestWatchNewPosts(t *testing.T) {
 			continue
 		}
 
-		cancelWatchNewPosts()
-
 		require.NoError(t, err)
 		assert.Equal(t, testRedditPage, *body)
 		assert.Empty(t, fetchError)
 
-		post, err := storage.GetPostByLink("testing-link")
+		post, err := storage.GetPostByLink(testCtx, "http://testing-link")
 		if errors.Is(err, sql.ErrNoRows) ||
 			(err != nil && strings.Contains(err.Error(), "database is locked")) {
+			// fmt.Println("GetPostByLink: " + err.Error())
 			continue
 		}
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), post.FetchId)
 
-		deliveredPost, err := storage.GetDeliveredPost(post.Id, 356021914)
+		deliveredPost, err := storage.GetDeliveredPost(testCtx, post.Id, 356021914)
 		if errors.Is(err, sql.ErrNoRows) ||
 			(err != nil && strings.Contains(err.Error(), "database is locked")) {
 			continue
@@ -131,8 +131,11 @@ func TestWatchNewPosts(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, int64(356021914), deliveredPost.Receiver)
 
+		time.Sleep(time.Second)
+
 		break
 	}
+	scheduler.Stop(testCtx)
 
 }
 
@@ -148,24 +151,16 @@ func TestLogsCleaner(t *testing.T) {
 		insertValues(t, "delivered_posts(delivery_date,post_id,receiver) VALUES(?,0,0)", deadline)
 	}
 
-	logsCleaner, err := worker.NewLogsCleaner(storage)
-	if err != nil {
-		log.Panic(err)
-	}
-
-	err = logsCleaner.Start("*/1 * * * * *")
-	require.NoError(t, err)
-
 	testCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	scheduler, err := worker.NewScheduler()
+	require.NoError(t, err)
+	err = scheduler.Add(testCtx, worker.NewLogsCleaner("*/1 * * * * *", storage))
+	require.NoError(t, err)
+	scheduler.Start()
+
 	for {
-		select {
-		case <-testCtx.Done():
-			t.Error("Timeout")
-			return
-		default:
-		}
 		if rowsFound(testCtx, "SELECT id FROM fetch_logs WHERE id >= ?", fetchLogsIds[0]) {
 			continue
 		}
@@ -178,7 +173,7 @@ func TestLogsCleaner(t *testing.T) {
 		break
 	}
 
-	err = logsCleaner.Stop(context.Background())
+	err = scheduler.Stop(testCtx)
 	require.NoError(t, err)
 
 }

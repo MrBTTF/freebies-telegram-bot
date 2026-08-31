@@ -1,26 +1,28 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
 
 type Post struct {
-	Id        int64
-	FetchId   int64
-	Link      string
-	Title     string
-	PostedAt  time.Time
-	CreatedAt time.Time
+	Id          int64
+	FetchId     int64
+	Link        string
+	Title       string
+	Description string
+	PostedAt    time.Time
+	CreatedAt   time.Time
 }
 
 const InsertPostQuery = `
-INSERT INTO posts(fetch_id, link, title, posted_at) values(?,?,?,?)
+INSERT INTO posts(fetch_id, link, title, description, posted_at) values(?,?,?,?,?)
 ON CONFLICT(link) DO NOTHING
 `
 
-func (s *SqliteStorage) StorePost(fetch_id int64, link, title string, postedAt time.Time) error {
-	_, err := s.db.Exec(InsertPostQuery, fetch_id, link, title, postedAt)
+func (s *SqliteStorage) StorePost(ctx context.Context, fetch_id int64, link, title, description string, postedAt time.Time) error {
+	_, err := s.db.ExecContext(ctx, InsertPostQuery, fetch_id, link, title, description, postedAt)
 	if err != nil {
 		return fmt.Errorf("Unable to store post for fetch id '%d', link '%s': %w", fetch_id, link, err)
 	}
@@ -28,12 +30,12 @@ func (s *SqliteStorage) StorePost(fetch_id int64, link, title string, postedAt t
 }
 
 const SelectPostByLinkQuery = `
-SELECT id, fetch_id, link, title, posted_at, created_at FROM posts
+SELECT id, fetch_id, link, title, description, posted_at, created_at FROM posts
 WHERE link = ?
 `
 
-func (s *SqliteStorage) GetPostByLink(link string) (Post, error) {
-	row := s.db.QueryRow(SelectPostByLinkQuery, link)
+func (s *SqliteStorage) GetPostByLink(ctx context.Context, link string) (Post, error) {
+	row := s.db.QueryRowContext(ctx, SelectPostByLinkQuery, link)
 
 	var post Post
 	err := row.Scan(
@@ -41,6 +43,7 @@ func (s *SqliteStorage) GetPostByLink(link string) (Post, error) {
 		&post.FetchId,
 		&post.Link,
 		&post.Title,
+		&post.Description,
 		&post.PostedAt,
 		&post.CreatedAt,
 	)
@@ -51,12 +54,50 @@ func (s *SqliteStorage) GetPostByLink(link string) (Post, error) {
 	return post, nil
 }
 
+const SelectPostsByFetchIdQuery = `
+SELECT id, fetch_id, link, title, description, posted_at, created_at FROM posts
+WHERE fetch_id = ?
+`
+
+func (s *SqliteStorage) GetPostsByFetchId(ctx context.Context, fetchId int64) ([]Post, error) {
+	rows, err := s.db.QueryContext(ctx, SelectPostsByFetchIdQuery, fetchId)
+	if err != nil {
+		return nil, fmt.Errorf("Unable to read posts: %w", err)
+	}
+	defer rows.Close()
+
+	var posts []Post
+	for rows.Next() {
+		var post Post
+		err := rows.Scan(
+			&post.Id,
+			&post.FetchId,
+			&post.Link,
+			&post.Title,
+			&post.Description,
+			&post.PostedAt,
+			&post.CreatedAt,
+		)
+		if err != nil {
+			return []Post{}, fmt.Errorf("Unable to scan post: %w", err)
+		}
+
+		posts = append(posts, post)
+	}
+
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("Unable to read posts: %w", err)
+	}
+
+	return posts, nil
+}
+
 const DeletePostsQuery = `
 DELETE FROM posts WHERE created_at < ?
 `
 
-func (s *SqliteStorage) DeletePostsOlderThan(deadline time.Time) (int64, error) {
-	result, err := s.db.Exec(DeletePostsQuery, deadline)
+func (s *SqliteStorage) DeletePostsOlderThan(ctx context.Context, deadline time.Time) (int64, error) {
+	result, err := s.db.ExecContext(ctx, DeletePostsQuery, deadline)
 	if err != nil {
 		return 0, fmt.Errorf("Unable to delete posts older than %s: %w", deadline, err)
 	}
@@ -79,8 +120,8 @@ const InsertDeliveriedPostQuery = `
 INSERT INTO delivered_posts(post_id, receiver) values(?,?)
 `
 
-func (s *SqliteStorage) StoreDeliveredPost(postId, receiver int64) error {
-	_, err := s.db.Exec(InsertDeliveriedPostQuery, postId, receiver)
+func (s *SqliteStorage) StoreDeliveredPost(ctx context.Context, postId, receiver int64) error {
+	_, err := s.db.ExecContext(ctx, InsertDeliveriedPostQuery, postId, receiver)
 	if err != nil {
 		return fmt.Errorf("Unable to store delivered post for post id '%d', receiver '%d': %w", postId, receiver, err)
 	}
@@ -92,8 +133,8 @@ SELECT post_id, receiver, delivery_date FROM delivered_posts
 WHERE post_id = ? AND receiver = ?
 `
 
-func (s *SqliteStorage) GetDeliveredPost(postId, receiver int64) (DeliveredPost, error) {
-	row := s.db.QueryRow(SelectDeliveredPostQuery, postId, receiver)
+func (s *SqliteStorage) GetDeliveredPost(ctx context.Context, postId, receiver int64) (DeliveredPost, error) {
+	row := s.db.QueryRowContext(ctx, SelectDeliveredPostQuery, postId, receiver)
 
 	var deliveredPost DeliveredPost
 	err := row.Scan(
@@ -112,8 +153,8 @@ const DeleteDeliveredPostsQuery = `
 DELETE FROM delivered_posts WHERE delivery_date < ?
 `
 
-func (s *SqliteStorage) DeleteDeliveredPostsOlderThan(deadline time.Time) (int64, error) {
-	result, err := s.db.Exec(DeleteDeliveredPostsQuery, deadline)
+func (s *SqliteStorage) DeleteDeliveredPostsOlderThan(ctx context.Context, deadline time.Time) (int64, error) {
+	result, err := s.db.ExecContext(ctx, DeleteDeliveredPostsQuery, deadline)
 	if err != nil {
 		return 0, fmt.Errorf("Unable to delete delivered posts older than %s: %w", deadline, err)
 	}

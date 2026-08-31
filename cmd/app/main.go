@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"syscall"
+	"time"
 
 	cloudflarebp "github.com/DaRealFreak/cloudflare-bp-go"
 	"github.com/go-faster/errors"
@@ -26,6 +27,10 @@ import (
 
 const WeeklyCron = "0 0 0 * * 1"
 
+var (
+	PostDeliveryInterval time.Duration = 5 * time.Minute
+)
+
 var markdownRe = regexp.MustCompile(`([!\(\).])`)
 
 func sendMessage(bot *bot.Bot, chatId int, message string) error {
@@ -34,7 +39,7 @@ func sendMessage(bot *bot.Bot, chatId int, message string) error {
 	return bot.SendMsgWithMarkdown(int64(chatId), message)
 }
 
-func setupServer(bot *bot.Bot, storage *db.SqliteStorage) {
+func setupServer(ctx context.Context, bot *bot.Bot, storage *db.SqliteStorage) {
 	http.Handle("/metrics", promhttp.Handler())
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "OK")
@@ -55,7 +60,7 @@ func setupServer(bot *bot.Bot, storage *db.SqliteStorage) {
 				return
 			}
 			if chatID == -1 {
-				subscribers, err := storage.ReadSubscribers()
+				subscribers, err := storage.ReadSubscribers(ctx)
 				if err != nil {
 					w.WriteHeader(http.StatusBadRequest)
 					w.Write([]byte(err.Error()))
@@ -76,7 +81,7 @@ func setupServer(bot *bot.Bot, storage *db.SqliteStorage) {
 			return
 		}
 
-		subscribers, err := storage.ReadSubscribers()
+		subscribers, err := storage.ReadSubscribers(ctx)
 		if err != nil {
 			log.Println(err)
 			w.Write([]byte(err.Error()))
@@ -129,13 +134,9 @@ func main() {
 	httpClient.Transport = cloudflarebp.AddCloudFlareByPass(httpClient.Transport)
 
 	storage := db.NewStorage(conn)
+	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetchers.FREE_GAME_FINDINGS_URL, httpClient, storage)
 
-	bot, err := bot.NewBot(storage, fetchers.NewFreeGameFindingsFetcher(fetchers.FREE_GAME_FINDINGS_URL, httpClient, storage))
-	if err != nil {
-		log.Panic(err)
-	}
-
-	logsCleaner, err := worker.NewLogsCleaner(storage)
+	bot, err := bot.NewBot(storage, linkFetcher)
 	if err != nil {
 		log.Panic(err)
 	}
@@ -143,15 +144,28 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go setupServer(bot, storage)
-	go bot.WatchNewPosts(ctx)
+	go setupServer(ctx, bot, storage)
 
-	if err = logsCleaner.Start(WeeklyCron); err != nil {
+	scheduler, err := worker.NewScheduler()
+	if err != nil {
+		log.Panic(err)
+	}
+	err = scheduler.Add(ctx, worker.NewLogsCleaner(WeeklyCron, storage))
+	if err != nil {
 		log.Panic(err)
 	}
 
-	bot.Run()
+	err = scheduler.Add(ctx, worker.NewPostDelivery(PostDeliveryInterval, bot, storage, linkFetcher))
+	if err != nil {
+		log.Panic(err)
+	}
+	scheduler.Start()
 
-	logsCleaner.Stop(ctx)
+	bot.Run(ctx)
+
+	err = scheduler.Stop(ctx)
+	if err != nil {
+		log.Panic(err)
+	}
 
 }

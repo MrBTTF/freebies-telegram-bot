@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
@@ -14,9 +15,9 @@ const InsertSubscriberQuery = `
 INSERT OR IGNORE INTO subscribers(chat_id, last_post) values(?,?)
 `
 
-func (s *SqliteStorage) StoreSubscriber(chatId int64, sinceTime time.Time) error {
+func (s *SqliteStorage) StoreSubscriber(ctx context.Context, chatId int64, sinceTime time.Time) error {
 	sinceTimeStr := sinceTime.Format(time.RFC3339)
-	_, err := s.db.Exec(InsertSubscriberQuery, chatId, sinceTimeStr)
+	_, err := s.db.ExecContext(ctx, InsertSubscriberQuery, chatId, sinceTimeStr)
 	if err != nil {
 		return fmt.Errorf("Unable to store last post %s for chat_id %d: %w", sinceTimeStr, chatId, err)
 	}
@@ -28,10 +29,10 @@ const UpdateLastPostQuery = `
 UPDATE subscribers SET last_post = ? where chat_id = ?
 `
 
-func (s *SqliteStorage) UpdateLastPost(chatId int64, sinceTime time.Time) error {
+func (s *SqliteStorage) UpdateLastPost(ctx context.Context, chatId int64, sinceTime time.Time) error {
 	sinceTimeStr := sinceTime.Format(time.RFC3339)
 
-	_, err := s.db.Exec(UpdateLastPostQuery, sinceTimeStr, chatId)
+	_, err := s.db.ExecContext(ctx, UpdateLastPostQuery, sinceTimeStr, chatId)
 	if err != nil {
 		return fmt.Errorf("Unable to update last post %s for chat_id %d: %w", sinceTimeStr, chatId, err)
 	}
@@ -43,8 +44,8 @@ const DeleteSubscriberQuery = `
 DELETE FROM subscribers WHERE chat_id = ?
 `
 
-func (s *SqliteStorage) DeleteSubscriber(chatId int) error {
-	_, err := s.db.Exec(DeleteSubscriberQuery, chatId)
+func (s *SqliteStorage) DeleteSubscriber(ctx context.Context, chatId int) error {
+	_, err := s.db.ExecContext(ctx, DeleteSubscriberQuery, chatId)
 	if err != nil {
 		return fmt.Errorf("Unable to delete subscriber for chat_id %d: %w", chatId, err)
 	}
@@ -56,8 +57,8 @@ const SelectSubscribersQuery = `
 SELECT chat_id, last_post FROM subscribers
 `
 
-func (s *SqliteStorage) ReadSubscribers() ([]Subscriber, error) {
-	rows, err := s.db.Query(SelectSubscribersQuery)
+func (s *SqliteStorage) ReadSubscribers(ctx context.Context) ([]Subscriber, error) {
+	rows, err := s.db.QueryContext(ctx, SelectSubscribersQuery)
 	if err != nil {
 		return nil, fmt.Errorf("Unable to read subscribers: %w", err)
 	}
@@ -85,8 +86,8 @@ SELECT chat_id, last_post FROM subscribers
 WHERE chat_id = ?
 `
 
-func (s *SqliteStorage) GetSubscriber(chatId int) (Subscriber, error) {
-	row := s.db.QueryRow(SelectSubscriberQuery, chatId)
+func (s *SqliteStorage) GetSubscriber(ctx context.Context, chatId int) (Subscriber, error) {
+	row := s.db.QueryRowContext(ctx, SelectSubscriberQuery, chatId)
 	subscriber, err := scanSubscriber(row)
 	if err != nil {
 		return Subscriber{}, fmt.Errorf("Unable to get subscriber for chat_id %d: %w", chatId, err)
