@@ -174,6 +174,7 @@ func (b *Bot) WatchNewPosts(ctx context.Context) {
 		fetch, err := b.fetchLinks(earlierstLastPost)
 		if err != nil {
 			log.Println(err)
+			time.Sleep(time.Duration(rnd.Intn(60*4)+60) * time.Second)
 			continue
 		}
 
