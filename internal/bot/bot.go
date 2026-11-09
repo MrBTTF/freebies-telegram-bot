@@ -331,7 +331,7 @@ var rules = map[string]func(link string) bool{
 		return !strings.Contains(link, "amazon.com")
 	},
 	"skip_reddit": func(link string) bool {
-		return !strings.HasPrefix(link, "/r/")
+		return !strings.HasPrefix(link, "https://www.reddit.com/r/")
 	},
 	"skip_x_com": func(link string) bool {
 		return !strings.HasPrefix(link, "https://x.com")

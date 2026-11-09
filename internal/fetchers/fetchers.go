@@ -15,7 +15,9 @@ import (
 const (
 	PIKABU_URL             = "https://pikabu.ru/tag/%D0%A5%D0%B0%D0%BB%D1%8F%D0%B2%D0%B0/hot?cl=steam"
 	EPIC_GAMES_URL         = "https://beebom.com/epic-games-free-games-list/"
-	FREE_GAME_FINDINGS_URL = "https://old.reddit.com/r/FreeGameFindings/new/"
+	FREE_GAME_FINDINGS_URL = "https://reddit.com/r/FreeGameFindings/new/"
+
+	REDDIT_TIMESTAMP_LAYOUT = "2006-01-02T15:04:05.999999-0700"
 )
 
 type Fetch struct {
@@ -116,14 +118,11 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 
 	links := []Link{}
 	doc.
-		Find("div#siteTable > :not(.promotedlink, .linkflair-modpost, .linkflair-Expired)").
-		Children().
-		Find(".top-matter").
-		EachWithBreak(func(i int, div *goquery.Selection) bool {
-			tagline := div.Find("p.tagline")
-			datetime, _ := tagline.Find("time").Attr("datetime")
+		Find("shreddit-feed article shreddit-post").
+		EachWithBreak(func(i int, post *goquery.Selection) bool {
+			datetime, _ := post.Attr("created-timestamp")
 
-			date, err := time.Parse(time.RFC3339, datetime)
+			date, err := time.Parse(REDDIT_TIMESTAMP_LAYOUT, datetime)
 			if err != nil {
 				log.Println(err)
 				return false
@@ -134,10 +133,10 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 			// fmt.Println("Game:")
 			// fmt.Println(date)
 
-			title := div.Find("p.title")
-			href, _ := title.Find("a").Attr("href")
+			title, _ := post.Attr("post-title")
+			href, _ := post.Attr("content-href")
 
-			link := Link{href, "", date}
+			link := Link{href, title, date}
 			links = append(links, link)
 
 			err = f.storage.StorePost(fetchId, link.Link, link.Title, link.Date)

@@ -49,7 +49,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		log.Fatalf("test setup failed: %s", err.Error())
 	}
-	_, err = conn.Exec(`INSERT INTO subscribers(chat_id,last_post) VALUES(356021914,'2026-07-09T15:15:00Z')`)
+	_, err = conn.Exec(`INSERT INTO subscribers(chat_id,last_post) VALUES(356021914,'2026-10-23T15:15:00Z')`)
 	if err != nil {
 		log.Fatalf("test setup failed: %s", err.Error())
 	}
