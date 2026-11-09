@@ -29,6 +29,18 @@ func (s *SqliteStorage) StorePost(ctx context.Context, fetch_id int64, link, tit
 	return nil
 }
 
+const UpdatePostDescriptionQuery = `
+UPDATE posts SET description = ? where id = ?
+`
+
+func (s *SqliteStorage) UpdatePostDescription(ctx context.Context, post_id int64, description string) error {
+	_, err := s.db.ExecContext(ctx, UpdatePostDescriptionQuery, description, post_id)
+	if err != nil {
+		return fmt.Errorf("Unable to update post description for post id '%d': %w", post_id, err)
+	}
+	return nil
+}
+
 const SelectPostByLinkQuery = `
 SELECT id, fetch_id, link, title, description, posted_at, created_at FROM posts
 WHERE link = ?

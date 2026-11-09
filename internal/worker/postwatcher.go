@@ -43,6 +43,10 @@ func (pw PostWatcher) GetJobDefinition() gocron.JobDefinition {
 }
 
 func (pw PostWatcher) Do(ctx context.Context) {
+	if err := ctx.Err(); err != nil {
+		return
+	}
+
 	subscribers, err := pw.storage.ReadSubscribers(ctx)
 	if err != nil {
 		log.Println(err)
@@ -58,6 +62,9 @@ func (pw PostWatcher) Do(ctx context.Context) {
 			earlierstLastPost = s.LastPost
 		}
 	}
+
+	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelCtx()
 
 	_, err = pw.fetchLinks(ctx, earlierstLastPost)
 	if err != nil {

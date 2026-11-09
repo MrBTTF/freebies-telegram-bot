@@ -94,16 +94,19 @@ func TestPostDelivery(t *testing.T) {
 	require.NoError(t, err)
 	err = scheduler.Add(ctx, worker.NewPostDelivery(1*time.Second, tgBot, storage, linkFetcher))
 	require.NoError(t, err)
+	err = scheduler.Add(ctx, worker.NewPostEnricher(1*time.Second, storage))
+	require.NoError(t, err)
 	scheduler.Start()
 
 	testCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	for {
-		row := conn.QueryRowContext(testCtx, `SELECT body, error FROM fetch_logs WHERE id = 1`)
+		row := conn.QueryRowContext(testCtx, `SELECT id, body, error FROM fetch_logs WHERE id = 1`)
 
+		var fetchId int64
 		var body, fetchError *string
-		err := row.Scan(&body, &fetchError)
+		err := row.Scan(&fetchId, &body, &fetchError)
 		if err == sql.ErrNoRows ||
 			(err != nil && strings.Contains(err.Error(), "database is locked")) ||
 			body == nil {
@@ -114,16 +117,26 @@ func TestPostDelivery(t *testing.T) {
 		assert.Equal(t, testRedditPage, *body)
 		assert.Empty(t, fetchError)
 
-		post, err := storage.GetPostByLink(testCtx, "http://testing-link")
+		posts, err := storage.GetPostsByFetchId(testCtx, fetchId)
 		if errors.Is(err, sql.ErrNoRows) ||
-			(err != nil && strings.Contains(err.Error(), "database is locked")) {
+			(err != nil && strings.Contains(err.Error(), "database is locked")) ||
+			len(posts) != 2 {
 			// fmt.Println("GetPostByLink: " + err.Error())
 			continue
 		}
 		require.NoError(t, err)
-		assert.Equal(t, int64(1), post.FetchId)
 
-		deliveredPost, err := storage.GetDeliveredPost(testCtx, post.Id, 356021914)
+		var testPostId int64
+		for _, p := range posts {
+			if p.Link == "http://testing-link" && p.Description == "test-description" {
+				testPostId = p.Id
+			}
+		}
+		if testPostId == 0 {
+			continue
+		}
+
+		deliveredPost, err := storage.GetDeliveredPost(testCtx, testPostId, 356021914)
 		if errors.Is(err, sql.ErrNoRows) ||
 			(err != nil && strings.Contains(err.Error(), "database is locked")) {
 			continue
@@ -136,7 +149,6 @@ func TestPostDelivery(t *testing.T) {
 		break
 	}
 	scheduler.Stop(testCtx)
-
 }
 
 func TestLogsCleaner(t *testing.T) {

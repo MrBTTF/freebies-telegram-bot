@@ -24,6 +24,7 @@ type PostDeliveryStorage interface {
 	GetPostsByFetchId(ctx context.Context, fetchId int64) ([]db.Post, error)
 	GetFetchByState(ctx context.Context, state db.State) (db.Fetch, error)
 	StoreState(ctx context.Context, fetchId int64, state db.State) error
+	StoreError(ctx context.Context, fetchId int64, errorStr string) error
 }
 
 type PostDeliveryMessageSender interface {
@@ -50,7 +51,9 @@ func (pd PostDelivery) GetJobDefinition() gocron.JobDefinition {
 }
 
 func (pd PostDelivery) Do(ctx context.Context) {
-	var fetchedDelivered bool
+	if err := ctx.Err(); err != nil {
+		return
+	}
 
 	subscribers, err := pd.storage.ReadSubscribers(ctx)
 	if err != nil {
@@ -67,53 +70,60 @@ func (pd PostDelivery) Do(ctx context.Context) {
 		}
 	}
 
-	fetch, err := pd.storage.GetFetchByState(ctx, db.FetchReadyState)
+	fetch, err := pd.storage.GetFetchByState(ctx, db.FetchReadyForDeliveryState)
 	if errors.Is(err, sql.ErrNoRows) {
-		log.Println("No fetches in READY state")
+		log.Println("No fetches in READY_FOR_DELIVERY state")
 		return
 	} else if err != nil {
 		log.Println(err)
 		return
 	}
+
+	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+
+	var deliveryErrors []error
 	defer func() {
-		if !fetchedDelivered {
-			err := pd.storage.StoreState(ctx, fetch.Id, db.FetchReadyForDeliveryState)
+		if len(deliveryErrors) > 0 {
+			err = pd.storage.StoreError(ctx, fetch.Id, errors.Join(deliveryErrors...).Error())
 			if err != nil {
 				log.Println(err)
 				return
 			}
 		}
+		cancelCtx()
 	}()
 
 	err = pd.storage.StoreState(ctx, fetch.Id, db.FetchDeliveringState)
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
+		deliveryErrors = append(deliveryErrors, err)
 		log.Println(err)
 		return
 	}
 
 	posts, err := pd.storage.GetPostsByFetchId(ctx, fetch.Id)
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
+		deliveryErrors = append(deliveryErrors, err)
 		log.Println(err)
 		return
 	}
 
 	if len(posts) == 0 {
+		err = pd.storage.StoreState(ctx, fetch.Id, db.FetchProcessedState)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			deliveryErrors = append(deliveryErrors, err)
+			log.Println(err)
+			return
+		}
 		return
 	}
-
-	err = pd.storage.StoreState(ctx, fetch.Id, db.FetchProcessedState)
-	if err != nil {
-		log.Println(err)
-		return
-	}
-	fetchedDelivered = true
 
 	var wg sync.WaitGroup
 	for _, s := range subscribers {
 		wg.Go(func() {
 
 			posts = getPostsAfter(posts, s.LastPost)
-			if err != nil {
+			if err != nil && !errors.Is(err, context.Canceled) {
+				deliveryErrors = append(deliveryErrors, err)
 				log.Println(err)
 				return
 			}
@@ -126,7 +136,8 @@ func (pd PostDelivery) Do(ctx context.Context) {
 			pd.messageSender.SendMsg(s.ChatID, "Just found some new freebies for you 😉")
 			pd.sendLinks(s.ChatID, posts)
 			err = pd.storage.UpdateLastPost(ctx, s.ChatID, now)
-			if err != nil {
+			if err != nil && !errors.Is(err, context.Canceled) {
+				deliveryErrors = append(deliveryErrors, err)
 				log.Println(err)
 				return
 			}
@@ -134,6 +145,13 @@ func (pd PostDelivery) Do(ctx context.Context) {
 		})
 	}
 	wg.Wait()
+
+	err = pd.storage.StoreState(ctx, fetch.Id, db.FetchProcessedState)
+	if err != nil {
+		deliveryErrors = append(deliveryErrors, err)
+		log.Println(err)
+		return
+	}
 }
 
 func (pd PostDelivery) sendLinks(chatId int64, posts []db.Post) {
