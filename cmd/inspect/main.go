@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	cloudflarebp "github.com/DaRealFreak/cloudflare-bp-go"
 	"github.com/alexflint/go-arg"
+	"github.com/freebies-telegram-bot/internal/data"
 	"github.com/freebies-telegram-bot/internal/fetchers"
+	"github.com/freebies-telegram-bot/pkg/utils"
+	"github.com/ollama/ollama/api"
 )
 
 type SinceDateTime struct {
@@ -82,9 +84,15 @@ func main() {
 	httpClient := &http.Client{}
 	httpClient.Transport = cloudflarebp.AddCloudFlareByPass(httpClient.Transport)
 
+	llmClient, err := api.ClientFromEnvironment()
+	if err != nil {
+		log.Fatalf("%s", err.Error())
+	}
+
 	storage := &InspectStorage{}
 
 	fetcher := fetchers.NewFreeGameFindingsFetcher(args.Source, httpClient, storage)
+	summaryExtractor := data.NewBatchSummaryExtractor(llmClient)
 
 	fetch, err := fetcher.Fetch(context.Background(), args.Since.Time)
 	if err != nil {
@@ -93,42 +101,35 @@ func main() {
 
 	links := filterLinks(fetch.Links)
 
+	var urls []string
 	for _, link := range links {
 		fmt.Printf("Title:%s\n", link.Title)
 		fmt.Printf("Time:%s\n", link.Date)
 		fmt.Printf("Link:%s\n", link.Link)
-		fmt.Printf("Description:\n%s\n", link.Description)
+		urls = append(urls, link.Link)
+	}
+
+	htmlPages, err := utils.GetContentFromUrls(httpClient, urls)
+	if err != nil {
+		log.Fatalf("%s", err.Error())
+	}
+
+	resp, err := summaryExtractor.SummarizePages(context.Background(), htmlPages)
+	if err != nil {
+		log.Fatalf("%s", err.Error())
+	}
+	for _, game := range resp.Games {
+		summary := fmt.Sprintf("Title: %s\n%s\nGenre: %s\nDescription: %s\n", game.Title, game.Discount, game.Genre, game.Description)
+		fmt.Printf("Summary:\n%+v\n", summary)
 	}
 }
 
 func filterLinks(links []fetchers.Link) []fetchers.Link {
 	filteredLinks := []fetchers.Link{}
 	for _, link := range links {
-		if isLinkAllowed(link.Link) {
+		if fetchers.IsLinkAllowed(link.Link) {
 			filteredLinks = append(filteredLinks, link)
 		}
 	}
 	return filteredLinks
-}
-
-var rules = map[string]func(link string) bool{
-	"skip_amazon": func(link string) bool {
-		return !strings.Contains(link, "amazon.com")
-	},
-	"skip_reddit": func(link string) bool {
-		return !strings.HasPrefix(link, "/r/")
-	},
-	"skip_x_com": func(link string) bool {
-		return !strings.HasPrefix(link, "https://x.com")
-	},
-}
-
-func isLinkAllowed(link string) bool {
-	for name, isAllowed := range rules {
-		if !isAllowed(link) {
-			fmt.Printf("Link %s is filtered by rule %s\n", link, name)
-			return false
-		}
-	}
-	return true
 }

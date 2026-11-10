@@ -15,8 +15,10 @@ import (
 
 	cloudflarebp "github.com/DaRealFreak/cloudflare-bp-go"
 	"github.com/go-faster/errors"
+	"github.com/ollama/ollama/api"
 
 	"github.com/freebies-telegram-bot/internal/bot"
+	"github.com/freebies-telegram-bot/internal/data"
 	"github.com/freebies-telegram-bot/internal/db"
 	"github.com/freebies-telegram-bot/internal/fetchers"
 	"github.com/freebies-telegram-bot/internal/worker"
@@ -28,7 +30,10 @@ import (
 const WeeklyCron = "0 0 0 * * 1"
 
 var (
-	PostDeliveryInterval time.Duration = 5 * time.Minute
+	// PostWatchInterval                  = worker.WatchInterval{Min: 55 * time.Minute, Max: 65 * time.Minute}
+	PostWatchInterval = worker.WatchInterval{Min: 5 * time.Second, Max: 11 * time.Second}
+	// PostDeliveryInterval time.Duration = 1 * time.Minute
+	PostDeliveryInterval time.Duration = 1 * time.Second
 )
 
 var markdownRe = regexp.MustCompile(`([!\(\).])`)
@@ -133,8 +138,14 @@ func main() {
 	httpClient := &http.Client{}
 	httpClient.Transport = cloudflarebp.AddCloudFlareByPass(httpClient.Transport)
 
+	llmClient, err := api.ClientFromEnvironment()
+	if err != nil {
+		log.Panic(err)
+	}
+
 	storage := db.NewStorage(conn)
 	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetchers.FREE_GAME_FINDINGS_URL, httpClient, storage)
+	summarizer := data.NewBatchSummaryExtractor(llmClient)
 
 	bot, err := bot.NewBot(storage, linkFetcher)
 	if err != nil {
@@ -155,6 +166,14 @@ func main() {
 		log.Panic(err)
 	}
 
+	err = scheduler.Add(ctx, worker.NewPostWatcher(PostWatchInterval, storage, linkFetcher))
+	if err != nil {
+		log.Panic(err)
+	}
+	err = scheduler.Add(ctx, worker.NewPostEnricher(PostDeliveryInterval, storage, httpClient, &summarizer))
+	if err != nil {
+		log.Panic(err)
+	}
 	err = scheduler.Add(ctx, worker.NewPostDelivery(PostDeliveryInterval, bot, storage, linkFetcher))
 	if err != nil {
 		log.Panic(err)
@@ -163,9 +182,12 @@ func main() {
 
 	bot.Run(ctx)
 
-	err = scheduler.Stop(ctx)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = scheduler.Stop(shutdownCtx)
 	if err != nil {
 		log.Panic(err)
 	}
-
+	log.Println("Schedulers stopped")
 }

@@ -108,14 +108,11 @@ func (pd PostDelivery) Do(ctx context.Context) {
 	}
 
 	if len(posts) == 0 {
-		err = pd.storage.StoreState(ctx, fetch.Id, db.FetchProcessedState)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			deliveryErrors = append(deliveryErrors, err)
-			log.Println(err)
-			return
-		}
+		log.Printf("Waiting for READY_FOR_DELIVERY posts to be fetched for fetch id '%d'\n", fetch.Id)
 		return
 	}
+
+	log.Printf("Fetched %d posts for DELIVERY\n", len(posts))
 
 	var wg sync.WaitGroup
 	for _, s := range subscribers {
@@ -157,7 +154,7 @@ func (pd PostDelivery) Do(ctx context.Context) {
 func (pd PostDelivery) sendLinks(chatId int64, posts []db.Post) {
 	var postSent int
 	for _, post := range posts {
-		err := pd.messageSender.SendMsg(chatId, post.Link+"\n"+post.Title+"\n"+post.Description)
+		err := pd.messageSender.SendMsg(chatId, post.Description+"\n"+post.Link)
 		if err != nil {
 			log.Println(err)
 			continue

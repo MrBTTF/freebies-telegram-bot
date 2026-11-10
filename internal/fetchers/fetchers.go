@@ -3,7 +3,6 @@ package fetchers
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
-	"github.com/ollama/ollama/api"
 )
 
 const (
@@ -140,17 +138,11 @@ func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time)
 			title, _ := post.Attr("post-title")
 			href, _ := post.Attr("content-href")
 
-			if !isLinkAllowed(href) {
+			if !IsLinkAllowed(href) {
 				return true
 			}
 
-			description := ""
-			// _, description, err := summarizeGamePage(ctx, href)
-			// if err != nil {
-			// 	log.Println(err)
-			// }
-
-			link := Link{href, title, description, date}
+			link := Link{href, title, "", date}
 			links = append(links, link)
 
 			err = f.storage.StorePost(ctx, fetchId, link.Link, link.Title, link.Description, link.Date)
@@ -170,105 +162,19 @@ func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time)
 	return Fetch{fetchId, links}, nil
 }
 
-func summarizeGamePage(ctx context.Context, url string) (string, string, error) {
-	if strings.HasPrefix(url, "/r/") {
-		return "", "", nil // TODO: properly handle invalid links in fetchers module
-	}
-
-	client := http.Client{
-		Timeout: 30 * time.Second,
-	}
-	res, err := client.Get(url)
-	if err != nil {
-		return "", "", fmt.Errorf("scraping failed: %w", err)
-	}
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return "", "", fmt.Errorf("Error reading body: %w", err)
-	}
-
-	article := string(body)
-	article = stripHTML(article)
-
-	llmClient, err := api.ClientFromEnvironment()
-	if err != nil {
-		return "", "", err
-	}
-
-	systemPrompt := `You are a precise data extraction assistant. Your task is to extract video game details from store web pages.
-
-STRICT FIELD RULES:
-- "title": Name of the video game. Return "" if not found.
-- "genre": The gameplay genre or tags (e.g., "Action RPG", "FPS", "Strategy"). DO NOT use promo terms like "Giveaway", "Freebie", or "Discount" as genres. Return "" if no genre/tag is explicitly listed.
-- "description": A concise summary of what the game is about (1-2 short sentences concatenated by a dot). Return "" if not found.
-- "type_of_deal": The deal offer status (e.g., "100% OFF / Free", "75% OFF", "Free to Play", "Key Giveaway"). Return "" if not found.
-
-GENERAL RULES:
-- Extract ONLY facts directly stated in the text.
-- If a field is missing, ambiguous, or not found, set its value to "" (an empty string).`
-
-	userPrompt := fmt.Sprintf("Extract the game details from this web page text:\n\n%s", article)
-
-	noStream := false
-
-	req := &api.ChatRequest{
-		Model:  "glm4",
-		Format: json.RawMessage(`"json"`),
-		Messages: []api.Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: userPrompt},
-		},
-		Stream: &noStream,
-	}
-
-	var summary struct {
-		Title       string `json:"title"`
-		Genre       string `json:"genre"`
-		Description string `json:"description"`
-		Discount    string `json:"type_of_deal"`
-	}
-
-	err = llmClient.Chat(ctx, req, func(resp api.ChatResponse) error {
-		fmt.Println(resp.Message.Content)
-		return json.Unmarshal([]byte(resp.Message.Content), &summary)
-	})
-	if err != nil {
-		return "", "", fmt.Errorf("chat failed: %w", err)
-	}
-
-	description := fmt.Sprintf("%s\nGenre: %s\nDescription: %s\n", summary.Discount, summary.Genre, summary.Description)
-
-	return summary.Title, description, nil
-}
-
-func stripHTML(rawHTML string) string {
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(rawHTML))
-	if err != nil {
-		return rawHTML
-	}
-
-	// Remove script, style, and metadata tags that leak JSON keys
-	doc.Find("script, style, noscript, svg, header, footer, nav").Each(func(i int, s *goquery.Selection) {
-		s.Remove()
-	})
-
-	return doc.Text() // Returns pure visible text
-}
-
 var rules = map[string]func(link string) bool{
 	"skip_amazon": func(link string) bool {
 		return !strings.Contains(link, "amazon.com")
 	},
 	"skip_reddit": func(link string) bool {
-		return !strings.HasPrefix(link, "/r/")
+		return !strings.HasPrefix(link, "https://www.reddit.com/r/")
 	},
 	"skip_x_com": func(link string) bool {
 		return !strings.HasPrefix(link, "https://x.com")
 	},
 }
 
-func isLinkAllowed(link string) bool {
+func IsLinkAllowed(link string) bool {
 	for name, isAllowed := range rules {
 		if !isAllowed(link) {
 			fmt.Printf("Link %s is filtered by rule %s\n", link, name)

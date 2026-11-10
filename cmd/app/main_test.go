@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -16,9 +20,11 @@ import (
 	"time"
 
 	"github.com/freebies-telegram-bot/internal/bot"
+	"github.com/freebies-telegram-bot/internal/data"
 	"github.com/freebies-telegram-bot/internal/db"
 	"github.com/freebies-telegram-bot/internal/fetchers"
 	"github.com/freebies-telegram-bot/internal/worker"
+	"github.com/ollama/ollama/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -71,20 +77,71 @@ func TestMain(m *testing.M) {
 }
 
 func TestPostDelivery(t *testing.T) {
-	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fetcherHttpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, testRedditPage)
 	}))
-	defer httpServer.Close()
+	defer fetcherHttpServer.Close()
+
+	pagesContentMockTransport := RoundTripFunc(func(req *http.Request) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewBufferString(`pages-content`)),
+			Header:     make(http.Header),
+		}
+	})
+
+	pagesContentClient := &http.Client{
+		Transport: pagesContentMockTransport,
+	}
+
+	llmResponse := struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}{
+		Message: struct {
+			Content string `json:"content"`
+		}{
+			Content: `{
+					"games": [
+							{
+								"title": "The Spell Brigade",
+								"genre": "Action, Co-op",
+								"description": "Claim your The Spell Brigade Steam key and team up for magical mayhem against endless hordes of enemies. Team up with your wizard friends to slay hordes of dark creatures and create overpowered spell synergies.",
+								"type_of_deal": "Requires 500 ARP to claim / Giveaway"
+							},
+							{
+								"title": "Freestyle 2: Street Basketball",
+								"genre": "Sports, Action, Casual",
+								"description": "Freestyle 2 is a fast paced online arcade basketball game. Create your own unique player and compete in the online street league!",
+								"type_of_deal": "Free to Play"
+							}
+					]
+				}`,
+		},
+	}
+	llmResponseBytes, err := json.Marshal(llmResponse)
+	require.NoError(t, err)
+
+	llmHttpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, string(llmResponseBytes))
+	}))
+	defer fetcherHttpServer.Close()
 
 	mockClient := &http.Client{}
 
-	linkFetcher := fetchers.NewFreeGameFindingsFetcher(httpServer.URL, mockClient, storage)
+	llmUrl, err := url.Parse(llmHttpServer.URL)
+	require.NoError(t, err)
+
+	llmClient := api.NewClient(llmUrl, mockClient)
+
+	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetcherHttpServer.URL, mockClient, storage)
+	summaryExtractor := data.NewBatchSummaryExtractor(llmClient)
 
 	tgBot, err := bot.NewBot(storage, linkFetcher)
-	if err != nil {
-		log.Fatalf("test setup failed: %s", err.Error())
-	}
+	require.NoError(t, err)
 
 	ctx := t.Context()
 
@@ -94,7 +151,7 @@ func TestPostDelivery(t *testing.T) {
 	require.NoError(t, err)
 	err = scheduler.Add(ctx, worker.NewPostDelivery(1*time.Second, tgBot, storage, linkFetcher))
 	require.NoError(t, err)
-	err = scheduler.Add(ctx, worker.NewPostEnricher(1*time.Second, storage))
+	err = scheduler.Add(ctx, worker.NewPostEnricher(1*time.Second, storage, pagesContentClient, &summaryExtractor))
 	require.NoError(t, err)
 	scheduler.Start()
 
@@ -128,7 +185,7 @@ func TestPostDelivery(t *testing.T) {
 
 		var testPostId int64
 		for _, p := range posts {
-			if p.Link == "http://testing-link" && p.Description == "test-description" {
+			if p.Link == "http://testing-link" && strings.Contains(p.Description, "Claim your The Spell Brigade") {
 				testPostId = p.Id
 			}
 		}
@@ -206,4 +263,10 @@ func rowsFound(ctx context.Context, query string, oldestId int64) bool {
 		return true
 	}
 	return false
+}
+
+type RoundTripFunc func(req *http.Request) *http.Response
+
+func (f RoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req), nil
 }

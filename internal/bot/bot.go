@@ -61,60 +61,76 @@ func (b *Bot) Run(ctx context.Context) {
 
 	updates := b.botApi.GetUpdatesChan(u)
 
-	for update := range updates {
-		if update.Message == nil { // ignore any non-Message Updates
-			continue
-		}
-		chatID := int64(update.Message.Chat.ID)
+	go func() {
+		<-ctx.Done() // Blocks until you hit Ctrl+C
+		b.botApi.StopReceivingUpdates()
+	}()
 
-		now := time.Now().UTC().Truncate(24 * time.Hour)
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("Bot shutdown")
+			return
 
-		switch update.Message.Command() {
-		case "start":
-			err := b.storage.StoreSubscriber(ctx, chatID, now)
-			if err != nil {
-				log.Println(err)
+		case update, ok := <-updates:
+			if !ok {
+				return
 			}
 
-			b.SendMsgWithMarkdown(update.Message.Chat.ID, "Hey\\! I'll be posting new freebies from steam community on pikabu\\.ru\\. Type _*/*_ to see the list of commands\\. 🙂")
-			b.SendPostsToUser(ctx, update.Message.Chat.ID, 0)
-
-		case "today":
-			b.SendPostsToUser(ctx, update.Message.Chat.ID, 1)
-		case "yesterday":
-			b.SendPostsToUser(ctx, update.Message.Chat.ID, 2)
-		case "week":
-			b.SendPostsToUser(ctx, update.Message.Chat.ID, 8)
-		case "month":
-			b.SendPostsToUser(ctx, update.Message.Chat.ID, 31)
-		case "receive":
-			_, err := b.storage.GetSubscriber(ctx, int(chatID))
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				log.Println(err)
-			} else if !errors.Is(err, sql.ErrNoRows) {
-				err = b.storage.DeleteSubscriber(ctx, int(chatID))
-				if err != nil {
-					log.Println(err)
-				}
-				err = b.SendMsg(update.Message.Chat.ID, "I won't be posting new freebies anymore. 😐")
-				if err != nil {
-					log.Println(err)
-				}
-			} else {
-				err = b.storage.StoreSubscriber(ctx, chatID, now)
-				if err != nil {
-					log.Println(err)
-				}
-				err = b.SendMsg(update.Message.Chat.ID, "I'll be posting new freebies from now on as soon as I find some. 😉")
-				if err != nil {
-					log.Println(err)
-				}
+			if update.Message == nil { // ignore any non-Message Updates
+				continue
 			}
-		case "":
-		default:
-			err := b.SendMsgWithMarkdown(update.Message.Chat.ID, "Unknown command 🧐\\. Type _*/*_")
-			if err != nil {
-				log.Println(err)
+			chatID := int64(update.Message.Chat.ID)
+
+			now := time.Now().UTC().Truncate(24 * time.Hour)
+
+			switch update.Message.Command() {
+			case "start":
+				err := b.storage.StoreSubscriber(ctx, chatID, now)
+				if err != nil {
+					log.Println(err)
+				}
+
+				b.SendMsgWithMarkdown(update.Message.Chat.ID, "Hey\\! I'll be posting new freebies from steam community on pikabu\\.ru\\. Type _*/*_ to see the list of commands\\. 🙂")
+				b.SendPostsToUser(ctx, update.Message.Chat.ID, 0)
+
+			case "today":
+				b.SendPostsToUser(ctx, update.Message.Chat.ID, 1)
+			case "yesterday":
+				b.SendPostsToUser(ctx, update.Message.Chat.ID, 2)
+			case "week":
+				b.SendPostsToUser(ctx, update.Message.Chat.ID, 8)
+			case "month":
+				b.SendPostsToUser(ctx, update.Message.Chat.ID, 31)
+			case "receive":
+				_, err := b.storage.GetSubscriber(ctx, int(chatID))
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					log.Println(err)
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					err = b.storage.DeleteSubscriber(ctx, int(chatID))
+					if err != nil {
+						log.Println(err)
+					}
+					err = b.SendMsg(update.Message.Chat.ID, "I won't be posting new freebies anymore. 😐")
+					if err != nil {
+						log.Println(err)
+					}
+				} else {
+					err = b.storage.StoreSubscriber(ctx, chatID, now)
+					if err != nil {
+						log.Println(err)
+					}
+					err = b.SendMsg(update.Message.Chat.ID, "I'll be posting new freebies from now on as soon as I find some. 😉")
+					if err != nil {
+						log.Println(err)
+					}
+				}
+			case "":
+			default:
+				err := b.SendMsgWithMarkdown(update.Message.Chat.ID, "Unknown command 🧐\\. Type _*/*_")
+				if err != nil {
+					log.Println(err)
+				}
 			}
 		}
 	}
