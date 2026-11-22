@@ -14,6 +14,7 @@ type LogsStorage interface {
 	DeleteFetchesOlderThan(ctx context.Context, deadline time.Time) (int64, error)
 	DeletePostsOlderThan(ctx context.Context, deadline time.Time) (int64, error)
 	DeleteDeliveredPostsOlderThan(ctx context.Context, deadline time.Time) (int64, error)
+	Vacuum(ctx context.Context) error
 }
 
 type LogsCleaner struct {
@@ -53,6 +54,10 @@ func (lc LogsCleaner) Do(ctx context.Context) {
 	deliveredPostsCleaned, err := lc.db.DeleteDeliveredPostsOlderThan(ctx, deadline)
 	if err != nil {
 		log.Printf("failed clean delivered posts: %s", err.Error())
+	}
+	err = lc.db.Vacuum(ctx)
+	if err != nil {
+		log.Printf("failed to vacuum DB: %s", err.Error())
 	}
 	log.Printf("[LogsCleaner] cleaned %d delivered posts logs\n", deliveredPostsCleaned)
 

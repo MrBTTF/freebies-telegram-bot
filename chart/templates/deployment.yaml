@@ -41,6 +41,8 @@ spec:
           env:
             - name: DB_PATH
               value: /etc/storage
+            - name: OLLAMA_HOST
+              value: "http://ollama-service:11434"
           ports:
             - name: http
               containerPort: 8080

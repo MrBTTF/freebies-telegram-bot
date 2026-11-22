@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 
 	_ "modernc.org/sqlite"
 )
@@ -18,4 +20,13 @@ func NewStorage(db *sql.DB) *SqliteStorage {
 	return &SqliteStorage{
 		db: db,
 	}
+}
+
+func (s *SqliteStorage) Vacuum(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `VACUUM`)
+	if err != nil {
+		return fmt.Errorf("Unable to vacuum db: %w", err)
+	}
+
+	return nil
 }

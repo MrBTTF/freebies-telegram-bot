@@ -51,21 +51,14 @@ func (pd PostDelivery) GetJobDefinition() gocron.JobDefinition {
 }
 
 func (pd PostDelivery) Do(ctx context.Context) {
-	if err := ctx.Err(); err != nil {
-		return
-	}
-	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), ShutDownTimeout)
-
 	posts, err := pd.storage.GetPostsByState(ctx, db.PostReadyForDeliveryState)
 	if err != nil {
 		log.Println(err)
-		cancelCtx()
 		return
 	}
 
 	if len(posts) == 0 {
-		log.Println("No posts in READY_FOR_DELIVERY state")
-		cancelCtx()
+		// log.Println("No posts in READY_FOR_DELIVERY state")
 		return
 	}
 
@@ -74,7 +67,6 @@ func (pd PostDelivery) Do(ctx context.Context) {
 	subscribers, err := pd.storage.ReadSubscribers(ctx)
 	if err != nil {
 		log.Println(err)
-		cancelCtx()
 		return
 	}
 	metrics.CurrentSubscribers.Set(float64(len(subscribers)))
@@ -107,7 +99,6 @@ func (pd PostDelivery) Do(ctx context.Context) {
 		})
 	}
 	wg.Wait()
-	cancelCtx()
 }
 
 func (pd PostDelivery) sendLinks(ctx context.Context, chatId int64, posts []db.Post) bool {

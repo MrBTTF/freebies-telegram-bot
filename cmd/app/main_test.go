@@ -221,7 +221,7 @@ func TestRetries(t *testing.T) {
 
 	mockClient := &http.Client{}
 
-	llmUrl, err := url.Parse("http://example.com23")
+	llmUrl, err := url.Parse("http://example.com")
 	require.NoError(t, err)
 
 	llmClient := api.NewClient(llmUrl, mockClient)

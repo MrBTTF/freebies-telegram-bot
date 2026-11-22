@@ -36,10 +36,34 @@ func NewScheduler() (Scheduler, error) {
 }
 
 func (s *Scheduler) Add(ctx context.Context, worker Worker) error {
+	wrapDo := func(parentCtx context.Context) {
+		if err := parentCtx.Err(); err != nil {
+			return
+		}
+
+		ctx, cancelCtx := context.WithCancel(context.WithoutCancel(parentCtx))
+		defer cancelCtx()
+
+		stopWatch := make(chan struct{})
+		defer close(stopWatch)
+
+		go func() {
+			select {
+			case <-parentCtx.Done():
+				timer := time.AfterFunc(ShutDownTimeout, cancelCtx)
+				defer timer.Stop()
+				<-stopWatch
+			case <-stopWatch:
+			}
+		}()
+
+		worker.Do(ctx)
+	}
+
 	s.workers = append(s.workers, worker)
 	_, err := s.scheduler.NewJob(
 		worker.GetJobDefinition(),
-		gocron.NewTask(worker.Do),
+		gocron.NewTask(wrapDo),
 		gocron.WithName(worker.GetName()),
 		gocron.WithContext(ctx),
 	)

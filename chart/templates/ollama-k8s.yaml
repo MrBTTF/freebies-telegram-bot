@@ -7,11 +7,7 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      cpu: "4"
-      memory: "6Gi"
-    limits:
-      cpu: "8"
-      memory: "10Gi"
+      storage: 10Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -34,16 +30,16 @@ spec:
         - containerPort: 11434
         env:
         - name: OLLAMA_HOST
-          value: "http://ollama-service:11434"
+          value: "0.0.0.0"
         resources:
           requests:
             cpu: "2"
-            memory: "4Gi"
+            memory: "6Gi"
           limits:
             cpu: "4"
-            memory: "8Gi"
+            memory: "12Gi"
         volumeMounts:
-        - mountPath: /usr/share/ollama/.ollama/
+        - mountPath: /root/.ollama
           name: ollama-storage
       volumes:
       - name: ollama-storage

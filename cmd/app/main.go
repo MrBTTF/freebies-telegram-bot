@@ -30,10 +30,10 @@ import (
 const WeeklyCron = "0 0 0 * * 1"
 
 var (
-	// PostWatchInterval                  = worker.WatchInterval{Min: 55 * time.Minute, Max: 65 * time.Minute}
-	PostWatchInterval = worker.WatchInterval{Min: 5 * time.Second, Max: 11 * time.Second}
-	// PostDeliveryInterval time.Duration = 1 * time.Minute
-	PostDeliveryInterval time.Duration = 1 * time.Second
+	PostWatchInterval                  = worker.WatchInterval{Min: 55 * time.Minute, Max: 65 * time.Minute}
+	// PostWatchInterval = worker.WatchInterval{Min: 5 * time.Second, Max: 11 * time.Second}
+	PostDeliveryInterval time.Duration = 1 * time.Minute
+	// PostDeliveryInterval time.Duration = 1 * time.Second
 )
 
 var markdownRe = regexp.MustCompile(`([!\(\).])`)

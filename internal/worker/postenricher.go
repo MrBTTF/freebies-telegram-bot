@@ -46,22 +46,14 @@ func (pe PostEnricher) GetJobDefinition() gocron.JobDefinition {
 }
 
 func (pe PostEnricher) Do(ctx context.Context) {
-	if err := ctx.Err(); err != nil {
-		return
-	}
-
-	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), ShutDownTimeout)
-
 	posts, err := pe.storage.GetPostsByState(ctx, db.PostReadyState)
 	if err != nil {
 		log.Println(err)
-		cancelCtx()
 		return
 	}
 
 	if len(posts) == 0 {
-		log.Println("No posts in READY state")
-		cancelCtx()
+		// log.Println("No posts in READY state")
 		return
 	}
 
@@ -75,7 +67,6 @@ func (pe PostEnricher) Do(ctx context.Context) {
 			err := pe.storage.FailPost(ctx, p.Id, db.PostReadyState, err.Error(), MaxPostRetries)
 			if err != nil {
 				log.Println(err)
-				cancelCtx()
 				return
 			}
 			continue
@@ -85,28 +76,26 @@ func (pe PostEnricher) Do(ctx context.Context) {
 
 	if len(urls) == 0 {
 		log.Println("Urls to summarize")
-		cancelCtx()
 		return
 	}
 
 	htmlPages, err := utils.GetContentFromUrls(pe.httpClient, urls)
 	if err != nil {
 		log.Println(err)
-		cancelCtx()
 		return
 	}
 
 	summaryBatch, err := pe.summarizer.SummarizePages(ctx, htmlPages)
 	if err != nil {
-		// Suppressing errors from LLM
-		// err = pe.storage.StorePostState(ctx, fetch.Id, db.FetchReadyForDeliveryState)
-		// if err != nil {
-		// 	enrichmentErrors = append(enrichmentErrors, err)
-		// 	log.Println(err)
-		// 	return
-		// }
 		log.Println(err)
-		cancelCtx()
+		for _, p := range posts {
+			err := pe.storage.FailPost(ctx, p.Id, db.PostReadyState, err.Error(), MaxPostRetries)
+			if err != nil {
+				log.Println(err)
+				continue
+			}
+			continue
+		}
 		return
 	}
 
@@ -124,7 +113,6 @@ func (pe PostEnricher) Do(ctx context.Context) {
 	}
 	wg.Wait()
 	log.Printf("Enriched %d posts\n", len(posts))
-	cancelCtx()
 }
 
 func (pe PostEnricher) processPost(ctx context.Context, post db.Post, gameSummary data.GameSummary) error {
