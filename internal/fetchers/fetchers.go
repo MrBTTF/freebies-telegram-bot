@@ -37,7 +37,7 @@ type Link struct {
 type FetchStorage interface {
 	StoreFetch(ctx context.Context) (int64, error)
 	StoreBody(ctx context.Context, fetchId int64, body string) error
-	StoreError(ctx context.Context, fetchId int64, errorStr string) error
+	StoreFetchError(ctx context.Context, fetchId int64, errorStr string) error
 	DeleteFetch(ctx context.Context, id int64) error
 	DeleteFetchesOlderThan(ctx context.Context, deadline time.Time) (int64, error)
 	StorePost(ctx context.Context, fetch_id int64, link, title, description string, postedAt time.Time) error
@@ -65,7 +65,7 @@ func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time)
 
 	req, err := http.NewRequest("GET", f.url, nil)
 	if err != nil {
-		if err := f.storage.StoreError(ctx, fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error making request: %w", err)
@@ -87,7 +87,7 @@ func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time)
 
 	res, err := f.httpClient.Do(req)
 	if err != nil {
-		if err := f.storage.StoreError(ctx, fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error making request to Free Game Findings: %w", err)
@@ -104,7 +104,7 @@ func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time)
 
 	err = f.storage.StoreBody(ctx, fetchId, string(body))
 	if err != nil {
-		if err := f.storage.StoreError(ctx, fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error storing body for fetch '%d': %w", fetchId, err)
@@ -112,7 +112,7 @@ func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time)
 
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
-		if err := f.storage.StoreError(ctx, fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error reading response body from Free Game Findings: %w", err)

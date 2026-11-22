@@ -174,7 +174,7 @@ func TestPostDelivery(t *testing.T) {
 		assert.Equal(t, testRedditPage, *body)
 		assert.Empty(t, fetchError)
 
-		posts, err := storage.GetPostsByFetchId(testCtx, fetchId)
+		posts, err := storage.GetPostsByState(testCtx, db.PostProcessedState)
 		if errors.Is(err, sql.ErrNoRows) ||
 			(err != nil && strings.Contains(err.Error(), "database is locked")) ||
 			len(posts) != 2 {
@@ -193,6 +193,8 @@ func TestPostDelivery(t *testing.T) {
 			continue
 		}
 
+		assert.Equal(t, posts[0].FetchId, fetchId)
+
 		deliveredPost, err := storage.GetDeliveredPost(testCtx, testPostId, 356021914)
 		if errors.Is(err, sql.ErrNoRows) ||
 			(err != nil && strings.Contains(err.Error(), "database is locked")) {
@@ -206,6 +208,64 @@ func TestPostDelivery(t *testing.T) {
 		break
 	}
 	scheduler.Stop(testCtx)
+}
+
+func TestRetries(t *testing.T) {
+	fetcherHttpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, testRedditPage)
+	}))
+	defer fetcherHttpServer.Close()
+
+	storageWrapper := PostEnricherStorageWrapper{storage}
+
+	mockClient := &http.Client{}
+
+	llmUrl, err := url.Parse("http://example.com23")
+	require.NoError(t, err)
+
+	llmClient := api.NewClient(llmUrl, mockClient)
+
+	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetcherHttpServer.URL, mockClient, storage)
+	summaryExtractor := data.NewBatchSummaryExtractor(llmClient)
+
+	tgBot, err := bot.NewBot(storage, linkFetcher)
+	require.NoError(t, err)
+
+	ctx := t.Context()
+
+	postWatcher := worker.NewPostWatcher(worker.WatchInterval{Min: 1000 * time.Millisecond, Max: 1001 * time.Millisecond}, storage, linkFetcher)
+	postEnricher := worker.NewPostEnricher(1*time.Second, &storageWrapper, mockClient, &summaryExtractor)
+	postDelivery := worker.NewPostDelivery(1*time.Second, tgBot, &storageWrapper, linkFetcher)
+
+	postWatcher.Do(ctx)
+
+	postEnricher.Do(ctx)
+	for range worker.MaxPostRetries {
+		posts, err := storage.GetPostsByState(ctx, db.PostReadyState)
+		require.NoError(t, err)
+		assert.Equal(t, 2, len(posts))
+		postEnricher.Do(ctx)
+	}
+	posts, err := storage.GetPostsByState(ctx, db.PostFailedState)
+	require.NoError(t, err)
+	assert.Equal(t, 2, len(posts))
+
+	_, err = conn.Exec(`UPDATE posts SET state = 'READY_FOR_DELIVERY', attempt = 0`)
+	require.NoError(t, err)
+
+	postDelivery.Do(ctx)
+	for range worker.MaxPostRetries {
+		posts, err := storage.GetPostsByState(ctx, db.PostReadyForDeliveryState)
+		require.NoError(t, err)
+		assert.Equal(t, 2, len(posts))
+		postDelivery.Do(ctx)
+	}
+
+	posts, err = storage.GetPostsByState(ctx, db.PostFailedState)
+	require.NoError(t, err)
+	assert.Equal(t, 2, len(posts))
+
 }
 
 func TestLogsCleaner(t *testing.T) {
@@ -269,4 +329,15 @@ type RoundTripFunc func(req *http.Request) *http.Response
 
 func (f RoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req), nil
+}
+
+type PostEnricherStorageWrapper struct {
+	*db.SqliteStorage
+}
+
+func (m *PostEnricherStorageWrapper) StorePostState(ctx context.Context, postId int64, state db.State) error {
+	return assert.AnError
+}
+func (m *PostEnricherStorageWrapper) StoreDeliveredPost(ctx context.Context, postId int64, receiver int64) error {
+	return nil
 }

@@ -2,8 +2,6 @@ package worker
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,12 +15,11 @@ import (
 )
 
 type PostEnricherStorage interface {
-	GetPostsByFetchId(ctx context.Context, fetchId int64) ([]db.Post, error)
-	GetFetchByState(ctx context.Context, state db.State) (db.Fetch, error)
+	GetPostsByState(ctx context.Context, state db.State) ([]db.Post, error)
+	StorePostState(ctx context.Context, postId int64, state db.State) error
+	FailPost(ctx context.Context, post_id int64, newState db.State, reason string, maxAttempts int) error
 
 	UpdatePostDescription(ctx context.Context, post_id int64, description string) error
-	StoreState(ctx context.Context, fetchId int64, state db.State) error
-	StoreError(ctx context.Context, fetchId int64, errorStr string) error
 }
 
 type BatchPageSummarizer interface {
@@ -53,45 +50,18 @@ func (pe PostEnricher) Do(ctx context.Context) {
 		return
 	}
 
-	fetch, err := pe.storage.GetFetchByState(ctx, db.FetchReadyState)
-	if errors.Is(err, sql.ErrNoRows) {
-		log.Println("No fetches in READY state")
-		return
-	} else if err != nil {
+	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), ShutDownTimeout)
+
+	posts, err := pe.storage.GetPostsByState(ctx, db.PostReadyState)
+	if err != nil {
 		log.Println(err)
-		return
-	}
-
-	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-
-	var enrichmentErrors []error
-	defer func() {
-		if len(enrichmentErrors) > 0 {
-			err = pe.storage.StoreError(ctx, fetch.Id, errors.Join(enrichmentErrors...).Error())
-			if err != nil {
-				log.Println(err)
-				return
-			}
-		}
 		cancelCtx()
-	}()
-
-	err = pe.storage.StoreState(ctx, fetch.Id, db.FetchEnrichingState)
-	if err != nil {
-		enrichmentErrors = append(enrichmentErrors, err)
-		log.Println(err)
-		return
-	}
-
-	posts, err := pe.storage.GetPostsByFetchId(ctx, fetch.Id)
-	if err != nil {
-		enrichmentErrors = append(enrichmentErrors, err)
-		log.Println(err)
 		return
 	}
 
 	if len(posts) == 0 {
-		log.Printf("Waiting for READY posts to be fetched for fetch id '%d'\n", fetch.Id)
+		log.Println("No posts in READY state")
+		cancelCtx()
 		return
 	}
 
@@ -99,48 +69,76 @@ func (pe PostEnricher) Do(ctx context.Context) {
 
 	var urls []string
 	for _, p := range posts {
+		err = pe.storage.StorePostState(ctx, p.Id, db.PostEnrichingState)
+		if err != nil {
+			log.Println(err)
+			err := pe.storage.FailPost(ctx, p.Id, db.PostReadyState, err.Error(), MaxPostRetries)
+			if err != nil {
+				log.Println(err)
+				cancelCtx()
+				return
+			}
+			continue
+		}
 		urls = append(urls, p.Link)
+	}
+
+	if len(urls) == 0 {
+		log.Println("Urls to summarize")
+		cancelCtx()
+		return
 	}
 
 	htmlPages, err := utils.GetContentFromUrls(pe.httpClient, urls)
 	if err != nil {
-		enrichmentErrors = append(enrichmentErrors, err)
 		log.Println(err)
+		cancelCtx()
 		return
 	}
+
 	summaryBatch, err := pe.summarizer.SummarizePages(ctx, htmlPages)
 	if err != nil {
 		// Suppressing errors from LLM
-		enrichmentErrors = append(enrichmentErrors, err)
-		// err = pe.storage.StoreState(ctx, fetch.Id, db.FetchReadyForDeliveryState)
+		// err = pe.storage.StorePostState(ctx, fetch.Id, db.FetchReadyForDeliveryState)
 		// if err != nil {
 		// 	enrichmentErrors = append(enrichmentErrors, err)
 		// 	log.Println(err)
 		// 	return
 		// }
 		log.Println(err)
+		cancelCtx()
 		return
 	}
 
 	var wg sync.WaitGroup
 	for i, p := range posts {
 		wg.Go(func() {
-			err = pe.storage.UpdatePostDescription(ctx, p.Id, buildDescription(summaryBatch.Games[i]))
-			if err != nil {
-				enrichmentErrors = append(enrichmentErrors, err)
-				log.Println(err)
-				return
+			if err := pe.processPost(ctx, p, summaryBatch.Games[i]); err != nil {
+				err := pe.storage.FailPost(ctx, p.Id, db.PostReadyState, err.Error(), MaxPostRetries)
+				if err != nil {
+					log.Println(err)
+					return
+				}
 			}
 		})
 	}
 	wg.Wait()
+	log.Printf("Enriched %d posts\n", len(posts))
+	cancelCtx()
+}
 
-	err = pe.storage.StoreState(ctx, fetch.Id, db.FetchReadyForDeliveryState)
+func (pe PostEnricher) processPost(ctx context.Context, post db.Post, gameSummary data.GameSummary) error {
+	err := pe.storage.UpdatePostDescription(ctx, post.Id, buildDescription(gameSummary))
 	if err != nil {
-		enrichmentErrors = append(enrichmentErrors, err)
 		log.Println(err)
-		return
+		return err
 	}
+	err = pe.storage.StorePostState(ctx, post.Id, db.PostReadyForDeliveryState)
+	if err != nil {
+		log.Println(err)
+		return err
+	}
+	return nil
 }
 
 func buildDescription(gameSummary data.GameSummary) string {

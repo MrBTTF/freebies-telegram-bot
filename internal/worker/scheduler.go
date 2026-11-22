@@ -2,9 +2,15 @@ package worker
 
 import (
 	"context"
+	"time"
 
 	"github.com/go-co-op/gocron/v2"
 	"github.com/go-faster/errors"
+)
+
+const (
+	ShutDownTimeout = 30 * time.Second
+	MaxPostRetries  = 5
 )
 
 type Worker interface {

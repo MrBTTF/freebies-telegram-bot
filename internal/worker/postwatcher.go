@@ -63,7 +63,7 @@ func (pw PostWatcher) Do(ctx context.Context) {
 		}
 	}
 
-	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), ShutDownTimeout)
 	defer cancelCtx()
 
 	_, err = pw.fetchLinks(ctx, earlierstLastPost)

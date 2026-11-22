@@ -22,9 +22,9 @@ type PostDeliveryStorage interface {
 	UpdateLastPost(ctx context.Context, chatId int64, sinceTime time.Time) error
 
 	GetPostsByFetchId(ctx context.Context, fetchId int64) ([]db.Post, error)
-	GetFetchByState(ctx context.Context, state db.State) (db.Fetch, error)
-	StoreState(ctx context.Context, fetchId int64, state db.State) error
-	StoreError(ctx context.Context, fetchId int64, errorStr string) error
+	GetPostsByState(ctx context.Context, state db.State) ([]db.Post, error)
+	StorePostState(ctx context.Context, postId int64, state db.State) error
+	FailPost(ctx context.Context, post_id int64, newState db.State, reason string, maxAttempts int) error
 }
 
 type PostDeliveryMessageSender interface {
@@ -54,73 +54,36 @@ func (pd PostDelivery) Do(ctx context.Context) {
 	if err := ctx.Err(); err != nil {
 		return
 	}
+	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), ShutDownTimeout)
 
-	subscribers, err := pd.storage.ReadSubscribers(ctx)
+	posts, err := pd.storage.GetPostsByState(ctx, db.PostReadyForDeliveryState)
 	if err != nil {
 		log.Println(err)
-		return
-	}
-	metrics.CurrentSubscribers.Set(float64(len(subscribers)))
-
-	now := time.Now().UTC()
-	earlierstLastPost := now
-	for _, s := range subscribers {
-		if earlierstLastPost.After(s.LastPost) {
-			earlierstLastPost = s.LastPost
-		}
-	}
-
-	fetch, err := pd.storage.GetFetchByState(ctx, db.FetchReadyForDeliveryState)
-	if errors.Is(err, sql.ErrNoRows) {
-		log.Println("No fetches in READY_FOR_DELIVERY state")
-		return
-	} else if err != nil {
-		log.Println(err)
-		return
-	}
-
-	ctx, cancelCtx := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-
-	var deliveryErrors []error
-	defer func() {
-		if len(deliveryErrors) > 0 {
-			err = pd.storage.StoreError(ctx, fetch.Id, errors.Join(deliveryErrors...).Error())
-			if err != nil {
-				log.Println(err)
-				return
-			}
-		}
 		cancelCtx()
-	}()
-
-	err = pd.storage.StoreState(ctx, fetch.Id, db.FetchDeliveringState)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		deliveryErrors = append(deliveryErrors, err)
-		log.Println(err)
-		return
-	}
-
-	posts, err := pd.storage.GetPostsByFetchId(ctx, fetch.Id)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		deliveryErrors = append(deliveryErrors, err)
-		log.Println(err)
 		return
 	}
 
 	if len(posts) == 0 {
-		log.Printf("Waiting for READY_FOR_DELIVERY posts to be fetched for fetch id '%d'\n", fetch.Id)
+		log.Println("No posts in READY_FOR_DELIVERY state")
+		cancelCtx()
 		return
 	}
 
 	log.Printf("Fetched %d posts for DELIVERY\n", len(posts))
 
+	subscribers, err := pd.storage.ReadSubscribers(ctx)
+	if err != nil {
+		log.Println(err)
+		cancelCtx()
+		return
+	}
+	metrics.CurrentSubscribers.Set(float64(len(subscribers)))
+
 	var wg sync.WaitGroup
 	for _, s := range subscribers {
 		wg.Go(func() {
-
 			posts = getPostsAfter(posts, s.LastPost)
 			if err != nil && !errors.Is(err, context.Canceled) {
-				deliveryErrors = append(deliveryErrors, err)
 				log.Println(err)
 				return
 			}
@@ -131,10 +94,12 @@ func (pd PostDelivery) Do(ctx context.Context) {
 			}
 
 			pd.messageSender.SendMsg(s.ChatID, "Just found some new freebies for you 😉")
-			pd.sendLinks(s.ChatID, posts)
-			err = pd.storage.UpdateLastPost(ctx, s.ChatID, now)
+			allDelivered := pd.sendLinks(ctx, s.ChatID, posts)
+			if !allDelivered {
+				return
+			}
+			err = pd.storage.UpdateLastPost(ctx, s.ChatID, time.Now().UTC())
 			if err != nil && !errors.Is(err, context.Canceled) {
-				deliveryErrors = append(deliveryErrors, err)
 				log.Println(err)
 				return
 			}
@@ -142,27 +107,47 @@ func (pd PostDelivery) Do(ctx context.Context) {
 		})
 	}
 	wg.Wait()
-
-	err = pd.storage.StoreState(ctx, fetch.Id, db.FetchProcessedState)
-	if err != nil {
-		deliveryErrors = append(deliveryErrors, err)
-		log.Println(err)
-		return
-	}
+	cancelCtx()
 }
 
-func (pd PostDelivery) sendLinks(chatId int64, posts []db.Post) {
+func (pd PostDelivery) sendLinks(ctx context.Context, chatId int64, posts []db.Post) bool {
 	var postSent int
 	for _, post := range posts {
-		err := pd.messageSender.SendMsg(chatId, post.Description+"\n"+post.Link)
+		err := pd.storage.StorePostState(ctx, post.Id, db.PostDeliveringState)
 		if err != nil {
 			log.Println(err)
+			err := pd.storage.FailPost(ctx, post.Id, db.PostReadyForDeliveryState, err.Error(), MaxPostRetries)
+			if err != nil {
+				log.Println(err)
+				return len(posts) == postSent
+			}
+			continue
+		}
+		err = pd.messageSender.SendMsg(chatId, post.Description+"\n"+post.Link)
+		if err != nil {
+			log.Println(err)
+			err := pd.storage.FailPost(ctx, post.Id, db.PostReadyForDeliveryState, err.Error(), MaxPostRetries)
+			if err != nil {
+				log.Println(err)
+				return len(posts) == postSent
+			}
+			continue
+		}
+		err = pd.storage.StorePostState(ctx, post.Id, db.PostProcessedState)
+		if err != nil {
+			log.Println(err)
+			err := pd.storage.FailPost(ctx, post.Id, db.PostReadyForDeliveryState, err.Error(), MaxPostRetries)
+			if err != nil {
+				log.Println(err)
+				return len(posts) == postSent
+			}
 			continue
 		}
 		postSent += 1
 	}
 	log.Printf("%d posts send to subscriber: %d", postSent, chatId)
 	metrics.FreebieDeliveries.Add(float64(postSent))
+	return len(posts) == postSent
 }
 
 func getPostsAfter(posts []db.Post, date time.Time) []db.Post {

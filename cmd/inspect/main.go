@@ -58,7 +58,7 @@ func (is *InspectStorage) StoreBody(ctx context.Context, fetchId int64, body str
 	return nil
 }
 
-func (is *InspectStorage) StoreError(ctx context.Context, fetchId int64, errorStr string) error {
+func (is *InspectStorage) StoreFetchError(ctx context.Context, fetchId int64, errorStr string) error {
 	return nil
 }
 

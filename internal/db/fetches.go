@@ -6,47 +6,12 @@ import (
 	"time"
 )
 
-type State string
-
-var (
-	FetchReadyState            State = "READY"
-	FetchEnrichingState        State = "ENRICHING"
-	FetchReadyForDeliveryState State = "READY_FOR_DELIVERY"
-	FetchDeliveringState       State = "DELIVERING"
-	FetchProcessedState        State = "PROCESSED"
-	FetchFailedState           State = "FAILED"
-)
-
 type Fetch struct {
 	Id        int64
 	CreatedAt time.Time
-	State     State
 	Receivers string
 	Body      *string
 	Error     *string
-}
-
-const SelectFetchByState = `
-SELECT id, created_at, state, body, error FROM fetch_logs
-WHERE state = ?
-`
-
-func (s *SqliteStorage) GetFetchByState(ctx context.Context, state State) (Fetch, error) {
-	row := s.db.QueryRowContext(ctx, SelectFetchByState, state)
-
-	var fetch Fetch
-	err := row.Scan(
-		&fetch.Id,
-		&fetch.CreatedAt,
-		&fetch.State,
-		&fetch.Body,
-		&fetch.Error,
-	)
-	if err != nil {
-		return Fetch{}, fmt.Errorf("Unable to scan fetch for state '%s': %w", state, err)
-	}
-
-	return fetch, nil
 }
 
 const InsertFetchQuery = `
@@ -79,24 +44,12 @@ func (s *SqliteStorage) StoreBody(ctx context.Context, fetchId int64, body strin
 	return nil
 }
 
-const UpdateFetchStateQuery = `
-UPDATE fetch_logs SET state = ? where id = ?
-`
-
-func (s *SqliteStorage) StoreState(ctx context.Context, fetchId int64, state State) error {
-	_, err := s.db.ExecContext(ctx, UpdateFetchStateQuery, state, fetchId)
-	if err != nil {
-		return fmt.Errorf("Unable to store fetch state: %w", err)
-	}
-	return nil
-}
-
 const UpdateFetchErrorQuery = `
-UPDATE fetch_logs SET error = ?, state = ? where id = ?
+UPDATE fetch_logs SET error = ? where id = ?
 `
 
-func (s *SqliteStorage) StoreError(ctx context.Context, fetchId int64, errorStr string) error {
-	_, err := s.db.ExecContext(ctx, UpdateFetchErrorQuery, errorStr, FetchFailedState, fetchId)
+func (s *SqliteStorage) StoreFetchError(ctx context.Context, fetchId int64, errorStr string) error {
+	_, err := s.db.ExecContext(ctx, UpdateFetchErrorQuery, errorStr, fetchId)
 	if err != nil {
 		return fmt.Errorf("Unable to store fetch error: %w", err)
 	}
