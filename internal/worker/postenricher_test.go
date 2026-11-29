@@ -13,9 +13,10 @@ import (
 
 func TestRetries(t *testing.T) {
 	mockStorage := NewMockEnricherStorage()
-	mockPagesContentClient := &http.Client{}
+	mockPagesContentExtractor := data.NewHtmlPageFetcher(&http.Client{})
+
 	mockSummaryExtractor := NewMockBatchPageSummarizer()
-	postEnricher := NewPostEnricher(0, &mockStorage, mockPagesContentClient, &mockSummaryExtractor)
+	postEnricher := NewPostEnricher(0, &mockStorage, &mockPagesContentExtractor, &mockSummaryExtractor)
 
 	ctx := t.Context()
 	postEnricher.Do(ctx)
@@ -23,7 +24,7 @@ func TestRetries(t *testing.T) {
 }
 
 type PostEnricherMockStorage struct {
-	postAttempt int
+	postAttempt          int
 	storePostStateFailed bool
 }
 

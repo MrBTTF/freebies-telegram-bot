@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -43,16 +42,20 @@ type FetchStorage interface {
 	StorePost(ctx context.Context, fetch_id int64, link, title, description string, postedAt time.Time) error
 }
 
+type HtmlExtractor interface {
+	GetHtml(ctx context.Context, url string) (string, error)
+}
+
 type FreeGameFindingsFetcher struct {
 	url        string
-	httpClient *http.Client
+	httpClient HtmlExtractor
 	storage    FetchStorage
 }
 
-func NewFreeGameFindingsFetcher(url string, httpClient *http.Client, storage FetchStorage) FreeGameFindingsFetcher {
+func NewFreeGameFindingsFetcher(url string, htmlExtractor HtmlExtractor, storage FetchStorage) FreeGameFindingsFetcher {
 	return FreeGameFindingsFetcher{
 		url,
-		httpClient,
+		htmlExtractor,
 		storage,
 	}
 }
@@ -63,43 +66,12 @@ func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time)
 		return Fetch{}, fmt.Errorf("Error storing a fetch: %w", err)
 	}
 
-	req, err := http.NewRequest("GET", f.url, nil)
+	body, err := f.httpClient.GetHtml(ctx, f.url)
 	if err != nil {
 		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
-		return Fetch{}, fmt.Errorf("Error making request: %w", err)
-	}
-
-	// Emulate a standard Chrome browser request
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	req.Header.Set("Cache-Control", "max-age=0")
-	req.Header.Set("Sec-Ch-Ua", `"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"`)
-	req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
-	req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
-	req.Header.Set("Sec-Fetch-Dest", "document")
-	req.Header.Set("Sec-Fetch-Mode", "navigate")
-	req.Header.Set("Sec-Fetch-Site", "none")
-	req.Header.Set("Sec-Fetch-User", "?1")
-	req.Header.Set("Upgrade-Insecure-Requests", "1")
-
-	res, err := f.httpClient.Do(req)
-	if err != nil {
-		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
-			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
-		}
-		return Fetch{}, fmt.Errorf("Error making request to Free Game Findings: %w", err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return Fetch{}, fmt.Errorf("status code error: %d %s", res.StatusCode, res.Status)
-	}
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return Fetch{}, fmt.Errorf("Error reading body: %w", err)
+		return Fetch{}, fmt.Errorf("Error extracting page: %w", err)
 	}
 
 	err = f.storage.StoreBody(ctx, fetchId, string(body))
@@ -110,7 +82,7 @@ func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time)
 		return Fetch{}, fmt.Errorf("Error storing body for fetch '%d': %w", fetchId, err)
 	}
 
-	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader([]byte(body)))
 	if err != nil {
 		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)

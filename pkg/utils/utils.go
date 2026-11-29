@@ -1,22 +1,20 @@
 package utils
 
 import (
+	"context"
 	"fmt"
-	"io"
-	"net/http"
 )
 
-func GetContentFromUrls(httpClient *http.Client, urls []string) ([]string, error) {
+type HtmlExtractor interface {
+	GetHtml(ctx context.Context, url string) (string, error)
+}
+
+func GetContentFromUrls(ctx context.Context, htmlExtractor HtmlExtractor, urls []string) ([]string, error) {
 	var htmlPages []string
 	for _, url := range urls {
-		res, err := httpClient.Get(url)
+		body, err := htmlExtractor.GetHtml(ctx, url)
 		if err != nil {
-			return nil, fmt.Errorf("failed to page for url '%s': %w", url, err)
-		}
-
-		body, err := io.ReadAll(res.Body)
-		if err != nil {
-			return nil, fmt.Errorf("failed read body for url '%s': %w", url, err)
+			return nil, fmt.Errorf("failed get html for url '%s': %w", url, err)
 		}
 		htmlPages = append(htmlPages, string(body))
 	}

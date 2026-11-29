@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -77,23 +75,27 @@ func TestMain(m *testing.M) {
 }
 
 func TestPostDelivery(t *testing.T) {
+	testRedditPageModified := testRedditPage
+	var testingLink string
 	fetcherHttpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == testingLink {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, "pages-content")
+			return
+		}
+
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, testRedditPage)
+		fmt.Fprint(w, testRedditPageModified)
 	}))
 	defer fetcherHttpServer.Close()
+	testingLink = fetcherHttpServer.URL + "/testing-link"
+	testRedditPageModified = strings.ReplaceAll(testRedditPageModified, "https://testing-link", testingLink)
 
-	pagesContentMockTransport := RoundTripFunc(func(req *http.Request) *http.Response {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(bytes.NewBufferString(`pages-content`)),
-			Header:     make(http.Header),
-		}
-	})
-
-	pagesContentClient := &http.Client{
-		Transport: pagesContentMockTransport,
-	}
+	pagesContentExtractor := data.NewBrowserPageFetcher(&http.Client{})
 
 	llmResponse := struct {
 		Message struct {
@@ -131,13 +133,14 @@ func TestPostDelivery(t *testing.T) {
 	defer fetcherHttpServer.Close()
 
 	mockClient := &http.Client{}
+	htmlExtractor := data.NewBrowserPageFetcher(mockClient)
 
 	llmUrl, err := url.Parse(llmHttpServer.URL)
 	require.NoError(t, err)
 
 	llmClient := api.NewClient(llmUrl, mockClient)
 
-	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetcherHttpServer.URL, mockClient, storage)
+	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetcherHttpServer.URL, &htmlExtractor, storage)
 	summaryExtractor := data.NewBatchSummaryExtractor(llmClient)
 
 	tgBot, err := bot.NewBot(storage, linkFetcher)
@@ -151,11 +154,11 @@ func TestPostDelivery(t *testing.T) {
 	require.NoError(t, err)
 	err = scheduler.Add(ctx, worker.NewPostDelivery(1*time.Second, tgBot, storage, linkFetcher))
 	require.NoError(t, err)
-	err = scheduler.Add(ctx, worker.NewPostEnricher(1*time.Second, storage, pagesContentClient, &summaryExtractor))
+	err = scheduler.Add(ctx, worker.NewPostEnricher(1*time.Second, storage, &pagesContentExtractor, &summaryExtractor))
 	require.NoError(t, err)
 	scheduler.Start()
 
-	testCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	testCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	for {
@@ -171,7 +174,7 @@ func TestPostDelivery(t *testing.T) {
 		}
 
 		require.NoError(t, err)
-		assert.Equal(t, testRedditPage, *body)
+		assert.Equal(t, testRedditPageModified, *body)
 		assert.Empty(t, fetchError)
 
 		posts, err := storage.GetPostsByState(testCtx, db.PostProcessedState)
@@ -185,10 +188,11 @@ func TestPostDelivery(t *testing.T) {
 
 		var testPostId int64
 		for _, p := range posts {
-			if p.Link == "http://testing-link" && strings.Contains(p.Description, "Claim your The Spell Brigade") {
+			if p.Link == testingLink && strings.Contains(p.Description, "Claim your The Spell Brigade") {
 				testPostId = p.Id
 			}
 		}
+
 		if testPostId == 0 {
 			continue
 		}
@@ -220,13 +224,14 @@ func TestRetries(t *testing.T) {
 	storageWrapper := PostEnricherStorageWrapper{storage}
 
 	mockClient := &http.Client{}
+	htmlExtractor := data.NewHtmlPageFetcher(mockClient)
 
 	llmUrl, err := url.Parse("http://example.com")
 	require.NoError(t, err)
 
 	llmClient := api.NewClient(llmUrl, mockClient)
 
-	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetcherHttpServer.URL, mockClient, storage)
+	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetcherHttpServer.URL, &htmlExtractor, storage)
 	summaryExtractor := data.NewBatchSummaryExtractor(llmClient)
 
 	tgBot, err := bot.NewBot(storage, linkFetcher)
@@ -235,7 +240,7 @@ func TestRetries(t *testing.T) {
 	ctx := t.Context()
 
 	postWatcher := worker.NewPostWatcher(worker.WatchInterval{Min: 1000 * time.Millisecond, Max: 1001 * time.Millisecond}, storage, linkFetcher)
-	postEnricher := worker.NewPostEnricher(1*time.Second, &storageWrapper, mockClient, &summaryExtractor)
+	postEnricher := worker.NewPostEnricher(1*time.Second, &storageWrapper, &htmlExtractor, &summaryExtractor)
 	postDelivery := worker.NewPostDelivery(1*time.Second, tgBot, &storageWrapper, linkFetcher)
 
 	postWatcher.Do(ctx)

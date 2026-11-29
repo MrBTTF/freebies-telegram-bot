@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	cloudflarebp "github.com/DaRealFreak/cloudflare-bp-go"
 	"github.com/alexflint/go-arg"
 	"github.com/freebies-telegram-bot/internal/data"
 	"github.com/freebies-telegram-bot/internal/fetchers"
@@ -77,12 +76,14 @@ func (is *InspectStorage) StorePost(ctx context.Context, fetch_id int64, link st
 func main() {
 	arg.MustParse(&args)
 
+	ctx := context.Background()
+
 	if args.Source == "" {
 		args.Source = fetchers.FREE_GAME_FINDINGS_URL
 	}
 
-	httpClient := &http.Client{}
-	httpClient.Transport = cloudflarebp.AddCloudFlareByPass(httpClient.Transport)
+	redditHtmlExtractor := data.NewRedditBrowserPageFetcher(http.DefaultClient)
+	htmlExtractor := data.NewBrowserPageFetcher(http.DefaultClient)
 
 	llmClient, err := api.ClientFromEnvironment()
 	if err != nil {
@@ -91,7 +92,7 @@ func main() {
 
 	storage := &InspectStorage{}
 
-	fetcher := fetchers.NewFreeGameFindingsFetcher(args.Source, httpClient, storage)
+	fetcher := fetchers.NewFreeGameFindingsFetcher(args.Source, &redditHtmlExtractor, storage)
 	summaryExtractor := data.NewBatchSummaryExtractor(llmClient)
 
 	fetch, err := fetcher.Fetch(context.Background(), args.Since.Time)
@@ -109,10 +110,12 @@ func main() {
 		urls = append(urls, link.Link)
 	}
 
-	htmlPages, err := utils.GetContentFromUrls(httpClient, urls)
+	htmlPages, err := utils.GetContentFromUrls(ctx, &htmlExtractor, urls)
 	if err != nil {
 		log.Fatalf("%s", err.Error())
 	}
+
+	fmt.Println("Running summarizer")
 
 	resp, err := summaryExtractor.SummarizePages(context.Background(), htmlPages)
 	if err != nil {

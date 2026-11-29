@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	cloudflarebp "github.com/DaRealFreak/cloudflare-bp-go"
 	"github.com/go-faster/errors"
 	"github.com/ollama/ollama/api"
 
@@ -30,7 +29,7 @@ import (
 const WeeklyCron = "0 0 0 * * 1"
 
 var (
-	PostWatchInterval                  = worker.WatchInterval{Min: 55 * time.Minute, Max: 65 * time.Minute}
+	PostWatchInterval = worker.WatchInterval{Min: 55 * time.Minute, Max: 65 * time.Minute}
 	// PostWatchInterval = worker.WatchInterval{Min: 5 * time.Second, Max: 11 * time.Second}
 	PostDeliveryInterval time.Duration = 1 * time.Minute
 	// PostDeliveryInterval time.Duration = 1 * time.Second
@@ -135,8 +134,8 @@ func main() {
 	}
 	defer conn.Close()
 
-	httpClient := &http.Client{}
-	httpClient.Transport = cloudflarebp.AddCloudFlareByPass(httpClient.Transport)
+	redditHtmlExtractor := data.NewRedditBrowserPageFetcher(http.DefaultClient)
+	htmlExtractor := data.NewBrowserPageFetcher(http.DefaultClient)
 
 	llmClient, err := api.ClientFromEnvironment()
 	if err != nil {
@@ -144,7 +143,7 @@ func main() {
 	}
 
 	storage := db.NewStorage(conn)
-	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetchers.FREE_GAME_FINDINGS_URL, httpClient, storage)
+	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetchers.FREE_GAME_FINDINGS_URL, &redditHtmlExtractor, storage)
 	summarizer := data.NewBatchSummaryExtractor(llmClient)
 
 	bot, err := bot.NewBot(storage, linkFetcher)
@@ -170,7 +169,7 @@ func main() {
 	if err != nil {
 		log.Panic(err)
 	}
-	err = scheduler.Add(ctx, worker.NewPostEnricher(PostDeliveryInterval, storage, httpClient, &summarizer))
+	err = scheduler.Add(ctx, worker.NewPostEnricher(PostDeliveryInterval, storage, &htmlExtractor, &summarizer))
 	if err != nil {
 		log.Panic(err)
 	}

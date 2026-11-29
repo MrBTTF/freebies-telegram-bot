@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,12 +29,16 @@ type BatchPageSummarizer interface {
 type PostEnricher struct {
 	deliveryInterval time.Duration
 	storage          PostEnricherStorage
-	httpClient       *http.Client
+	htmlExtractor    HtmlExtractor
 	summarizer       BatchPageSummarizer
 }
 
-func NewPostEnricher(deliveryInterval time.Duration, storage PostEnricherStorage, httpClient *http.Client, summarizer BatchPageSummarizer) PostEnricher {
-	return PostEnricher{deliveryInterval, storage, httpClient, summarizer}
+type HtmlExtractor interface {
+	GetHtml(ctx context.Context, url string) (string, error)
+}
+
+func NewPostEnricher(deliveryInterval time.Duration, storage PostEnricherStorage, htmlExtractor HtmlExtractor, summarizer BatchPageSummarizer) PostEnricher {
+	return PostEnricher{deliveryInterval, storage, htmlExtractor, summarizer}
 }
 
 func (pe PostEnricher) GetName() string {
@@ -79,7 +83,7 @@ func (pe PostEnricher) Do(ctx context.Context) {
 		return
 	}
 
-	htmlPages, err := utils.GetContentFromUrls(pe.httpClient, urls)
+	htmlPages, err := utils.GetContentFromUrls(ctx, pe.htmlExtractor, urls)
 	if err != nil {
 		log.Println(err)
 		return
@@ -130,5 +134,9 @@ func (pe PostEnricher) processPost(ctx context.Context, post db.Post, gameSummar
 }
 
 func buildDescription(gameSummary data.GameSummary) string {
-	return fmt.Sprintf("%s\n\n%s\n\nGenre: %s\n\nDescription: %s\n", gameSummary.Title, gameSummary.Discount, gameSummary.Genre, gameSummary.Description)
+	title := strings.TrimSpace(gameSummary.Title)
+	discount := strings.TrimSpace(gameSummary.Discount)
+	genre := strings.TrimSpace(gameSummary.Genre)
+	description := strings.TrimSpace(gameSummary.Description)
+	return fmt.Sprintf("%s\n\n%s\n\nGenre: %s\n\nDescription: %s\n", title, discount, genre, description)
 }
