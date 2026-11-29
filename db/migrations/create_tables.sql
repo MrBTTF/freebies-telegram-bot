@@ -16,6 +16,13 @@ CREATE TABLE IF NOT EXISTS `posts` (
     `fetch_id` INTEGER NOT NULL,
     'link' TEXT NOT NULL UNIQUE,
     'title' TEXT NULL,
+    'description' TEXT NULL,
+    'state' TEXT CHECK (`state` IN (
+        'READY', 'ENRICHING', 'READY_FOR_DELIVERY', 'DELIVERING', 'PROCESSED', 'FAILED'
+        )
+    ) NOT NULL DEFAULT 'READY',
+    'state_reason' TEXT NULL,
+    `attempt` INTEGER NOT NULL DEFAULT 0,
     'posted_at' DATETIME NOT NULL,
     'created_at' DATETIME DEFAULT CURRENT_TIMESTAMP
 );

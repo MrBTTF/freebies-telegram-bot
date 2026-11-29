@@ -11,11 +11,13 @@ import (
 	"regexp"
 	"strconv"
 	"syscall"
+	"time"
 
-	cloudflarebp "github.com/DaRealFreak/cloudflare-bp-go"
 	"github.com/go-faster/errors"
+	"github.com/ollama/ollama/api"
 
 	"github.com/freebies-telegram-bot/internal/bot"
+	"github.com/freebies-telegram-bot/internal/data"
 	"github.com/freebies-telegram-bot/internal/db"
 	"github.com/freebies-telegram-bot/internal/fetchers"
 	"github.com/freebies-telegram-bot/internal/worker"
@@ -26,6 +28,13 @@ import (
 
 const WeeklyCron = "0 0 0 * * 1"
 
+var (
+	PostWatchInterval = worker.WatchInterval{Min: 55 * time.Minute, Max: 65 * time.Minute}
+	// PostWatchInterval = worker.WatchInterval{Min: 5 * time.Second, Max: 11 * time.Second}
+	PostDeliveryInterval time.Duration = 1 * time.Minute
+	// PostDeliveryInterval time.Duration = 1 * time.Second
+)
+
 var markdownRe = regexp.MustCompile(`([!\(\).])`)
 
 func sendMessage(bot *bot.Bot, chatId int, message string) error {
@@ -34,7 +43,7 @@ func sendMessage(bot *bot.Bot, chatId int, message string) error {
 	return bot.SendMsgWithMarkdown(int64(chatId), message)
 }
 
-func setupServer(bot *bot.Bot, storage *db.SqliteStorage) {
+func setupServer(ctx context.Context, bot *bot.Bot, storage *db.SqliteStorage) {
 	http.Handle("/metrics", promhttp.Handler())
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "OK")
@@ -55,7 +64,7 @@ func setupServer(bot *bot.Bot, storage *db.SqliteStorage) {
 				return
 			}
 			if chatID == -1 {
-				subscribers, err := storage.ReadSubscribers()
+				subscribers, err := storage.ReadSubscribers(ctx)
 				if err != nil {
 					w.WriteHeader(http.StatusBadRequest)
 					w.Write([]byte(err.Error()))
@@ -76,7 +85,7 @@ func setupServer(bot *bot.Bot, storage *db.SqliteStorage) {
 			return
 		}
 
-		subscribers, err := storage.ReadSubscribers()
+		subscribers, err := storage.ReadSubscribers(ctx)
 		if err != nil {
 			log.Println(err)
 			w.Write([]byte(err.Error()))
@@ -125,17 +134,19 @@ func main() {
 	}
 	defer conn.Close()
 
-	httpClient := &http.Client{}
-	httpClient.Transport = cloudflarebp.AddCloudFlareByPass(httpClient.Transport)
+	redditHtmlExtractor := data.NewRedditBrowserPageFetcher(http.DefaultClient)
+	htmlExtractor := data.NewBrowserPageFetcher(http.DefaultClient)
 
-	storage := db.NewStorage(conn)
-
-	bot, err := bot.NewBot(storage, fetchers.NewFreeGameFindingsFetcher(fetchers.FREE_GAME_FINDINGS_URL, httpClient, storage))
+	llmClient, err := api.ClientFromEnvironment()
 	if err != nil {
 		log.Panic(err)
 	}
 
-	logsCleaner, err := worker.NewLogsCleaner(storage)
+	storage := db.NewStorage(conn)
+	linkFetcher := fetchers.NewFreeGameFindingsFetcher(fetchers.FREE_GAME_FINDINGS_URL, &redditHtmlExtractor, storage)
+	summarizer := data.NewBatchSummaryExtractor(llmClient)
+
+	bot, err := bot.NewBot(storage, linkFetcher)
 	if err != nil {
 		log.Panic(err)
 	}
@@ -143,15 +154,39 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go setupServer(bot, storage)
-	go bot.WatchNewPosts(ctx)
+	go setupServer(ctx, bot, storage)
 
-	if err = logsCleaner.Start(WeeklyCron); err != nil {
+	scheduler, err := worker.NewScheduler()
+	if err != nil {
+		log.Panic(err)
+	}
+	err = scheduler.Add(ctx, worker.NewLogsCleaner(WeeklyCron, storage))
+	if err != nil {
 		log.Panic(err)
 	}
 
-	bot.Run()
+	err = scheduler.Add(ctx, worker.NewPostWatcher(PostWatchInterval, storage, linkFetcher))
+	if err != nil {
+		log.Panic(err)
+	}
+	err = scheduler.Add(ctx, worker.NewPostEnricher(PostDeliveryInterval, storage, &htmlExtractor, &summarizer))
+	if err != nil {
+		log.Panic(err)
+	}
+	err = scheduler.Add(ctx, worker.NewPostDelivery(PostDeliveryInterval, bot, storage, linkFetcher))
+	if err != nil {
+		log.Panic(err)
+	}
+	scheduler.Start()
 
-	logsCleaner.Stop(ctx)
+	bot.Run(ctx)
 
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = scheduler.Stop(shutdownCtx)
+	if err != nil {
+		log.Panic(err)
+	}
+	log.Println("Schedulers stopped")
 }

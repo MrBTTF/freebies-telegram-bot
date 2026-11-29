@@ -2,11 +2,12 @@ package fetchers
 
 import (
 	"bytes"
+	"context"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
@@ -15,7 +16,9 @@ import (
 const (
 	PIKABU_URL             = "https://pikabu.ru/tag/%D0%A5%D0%B0%D0%BB%D1%8F%D0%B2%D0%B0/hot?cl=steam"
 	EPIC_GAMES_URL         = "https://beebom.com/epic-games-free-games-list/"
-	FREE_GAME_FINDINGS_URL = "https://old.reddit.com/r/FreeGameFindings/new/"
+	FREE_GAME_FINDINGS_URL = "https://reddit.com/r/FreeGameFindings/new/"
+
+	REDDIT_TIMESTAMP_LAYOUT = "2006-01-02T15:04:05.999999-0700"
 )
 
 type Fetch struct {
@@ -24,91 +27,64 @@ type Fetch struct {
 }
 
 type Link struct {
-	Link  string
-	Title string
-	Date  time.Time
+	Link        string
+	Title       string
+	Description string
+	Date        time.Time
 }
 
 type FetchStorage interface {
-	StoreFetch() (int64, error)
-	StoreBody(fetchId int64, body string) error
-	StoreError(fetchId int64, errorStr string) error
-	DeleteFetch(id int64) error
-	DeleteFetchesOlderThan(deadline time.Time) (int64, error)
-	StorePost(fetch_id int64, link, title string, postedAt time.Time) error
+	StoreFetch(ctx context.Context) (int64, error)
+	StoreBody(ctx context.Context, fetchId int64, body string) error
+	StoreFetchError(ctx context.Context, fetchId int64, errorStr string) error
+	DeleteFetch(ctx context.Context, id int64) error
+	DeleteFetchesOlderThan(ctx context.Context, deadline time.Time) (int64, error)
+	StorePost(ctx context.Context, fetch_id int64, link, title, description string, postedAt time.Time) error
+}
+
+type HtmlExtractor interface {
+	GetHtml(ctx context.Context, url string) (string, error)
 }
 
 type FreeGameFindingsFetcher struct {
 	url        string
-	httpClient *http.Client
+	httpClient HtmlExtractor
 	storage    FetchStorage
 }
 
-func NewFreeGameFindingsFetcher(url string, httpClient *http.Client, storage FetchStorage) FreeGameFindingsFetcher {
+func NewFreeGameFindingsFetcher(url string, htmlExtractor HtmlExtractor, storage FetchStorage) FreeGameFindingsFetcher {
 	return FreeGameFindingsFetcher{
 		url,
-		httpClient,
+		htmlExtractor,
 		storage,
 	}
 }
 
-func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
-	fetchId, err := f.storage.StoreFetch()
+func (f FreeGameFindingsFetcher) Fetch(ctx context.Context, sinceTime time.Time) (Fetch, error) {
+	fetchId, err := f.storage.StoreFetch(ctx)
 	if err != nil {
 		return Fetch{}, fmt.Errorf("Error storing a fetch: %w", err)
 	}
 
-	req, err := http.NewRequest("GET", f.url, nil)
+	body, err := f.httpClient.GetHtml(ctx, f.url)
 	if err != nil {
-		if err := f.storage.StoreError(fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
-		return Fetch{}, fmt.Errorf("Error making request: %w", err)
+		return Fetch{}, fmt.Errorf("Error extracting page: %w", err)
 	}
 
-	// Emulate a standard Chrome browser request
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8")
-	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
-	req.Header.Set("Cache-Control", "max-age=0")
-	req.Header.Set("Sec-Ch-Ua", `"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"`)
-	req.Header.Set("Sec-Ch-Ua-Mobile", "?0")
-	req.Header.Set("Sec-Ch-Ua-Platform", `"Windows"`)
-	req.Header.Set("Sec-Fetch-Dest", "document")
-	req.Header.Set("Sec-Fetch-Mode", "navigate")
-	req.Header.Set("Sec-Fetch-Site", "none")
-	req.Header.Set("Sec-Fetch-User", "?1")
-	req.Header.Set("Upgrade-Insecure-Requests", "1")
-
-	res, err := f.httpClient.Do(req)
+	err = f.storage.StoreBody(ctx, fetchId, string(body))
 	if err != nil {
-		if err := f.storage.StoreError(fetchId, err.Error()); err != nil {
-			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
-		}
-		return Fetch{}, fmt.Errorf("Error making request to Free Game Findings: %w", err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return Fetch{}, fmt.Errorf("status code error: %d %s", res.StatusCode, res.Status)
-
-	}
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return Fetch{}, fmt.Errorf("Error reading body: %w", err)
-	}
-
-	err = f.storage.StoreBody(fetchId, string(body))
-	if err != nil {
-		if err := f.storage.StoreError(fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error storing body for fetch '%d': %w", fetchId, err)
 	}
 
-	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
+	doc, err := goquery.NewDocumentFromReader(bytes.NewReader([]byte(body)))
 	if err != nil {
-		if err := f.storage.StoreError(fetchId, err.Error()); err != nil {
+		if err := f.storage.StoreFetchError(ctx, fetchId, err.Error()); err != nil {
 			return Fetch{}, fmt.Errorf("Error storing error for fetch '%d': %w", fetchId, err)
 		}
 		return Fetch{}, fmt.Errorf("Error reading response body from Free Game Findings: %w", err)
@@ -116,14 +92,11 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 
 	links := []Link{}
 	doc.
-		Find("div#siteTable > :not(.promotedlink, .linkflair-modpost, .linkflair-Expired)").
-		Children().
-		Find(".top-matter").
-		EachWithBreak(func(i int, div *goquery.Selection) bool {
-			tagline := div.Find("p.tagline")
-			datetime, _ := tagline.Find("time").Attr("datetime")
+		Find("shreddit-feed article shreddit-post").
+		EachWithBreak(func(i int, post *goquery.Selection) bool {
+			datetime, _ := post.Attr("created-timestamp")
 
-			date, err := time.Parse(time.RFC3339, datetime)
+			date, err := time.Parse(REDDIT_TIMESTAMP_LAYOUT, datetime)
 			if err != nil {
 				log.Println(err)
 				return false
@@ -134,13 +107,17 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 			// fmt.Println("Game:")
 			// fmt.Println(date)
 
-			title := div.Find("p.title")
-			href, _ := title.Find("a").Attr("href")
+			title, _ := post.Attr("post-title")
+			href, _ := post.Attr("content-href")
 
-			link := Link{href, "", date}
+			if !IsLinkAllowed(href) {
+				return true
+			}
+
+			link := Link{href, title, "", date}
 			links = append(links, link)
 
-			err = f.storage.StorePost(fetchId, link.Link, link.Title, link.Date)
+			err = f.storage.StorePost(ctx, fetchId, link.Link, link.Title, link.Description, link.Date)
 			if err != nil {
 				log.Println(err)
 			}
@@ -149,12 +126,34 @@ func (f FreeGameFindingsFetcher) Fetch(sinceTime time.Time) (Fetch, error) {
 		})
 
 	if len(links) == 0 {
-		err := f.storage.DeleteFetch(fetchId)
+		err := f.storage.DeleteFetch(ctx, fetchId)
 		if err != nil {
 			log.Println(fmt.Errorf("Error deleting fetch id '%d': %w", fetchId, err))
 		}
 	}
 	return Fetch{fetchId, links}, nil
+}
+
+var rules = map[string]func(link string) bool{
+	"skip_amazon": func(link string) bool {
+		return !strings.Contains(link, "amazon.com")
+	},
+	"skip_reddit": func(link string) bool {
+		return !strings.HasPrefix(link, "https://www.reddit.com/r/")
+	},
+	"skip_x_com": func(link string) bool {
+		return !strings.HasPrefix(link, "https://x.com")
+	},
+}
+
+func IsLinkAllowed(link string) bool {
+	for name, isAllowed := range rules {
+		if !isAllowed(link) {
+			fmt.Printf("Link %s is filtered by rule %s\n", link, name)
+			return false
+		}
+	}
+	return true
 }
 
 type EpicGamesFetcher struct {
