@@ -1,6 +1,7 @@
 package fetchers
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"testing"
@@ -15,7 +16,7 @@ import (
 func Test_FreeGameFindingsFetcher(t *testing.T) {
 	fetcher := FreeGameFindingsFetcher{}
 	sinceTime := time.Now().UTC().Add(-24 * 3 * time.Hour)
-	fetch, err := fetcher.Fetch(sinceTime)
+	fetch, err := fetcher.Fetch(context.Background(), sinceTime)
 	if err != nil {
 		log.Fatalf("status code error: %s", err.Error())
 	}
