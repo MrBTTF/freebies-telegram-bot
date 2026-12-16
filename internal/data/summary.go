@@ -11,10 +11,11 @@ import (
 )
 
 type GameSummary struct {
-	Title       string `json:"title"`
-	Genre       string `json:"genre"`
-	Description string `json:"description"`
-	Discount    string `json:"type_of_deal"`
+	GameDetected bool   `json:"game_detected"`
+	Title        string `json:"title"`
+	Genre        string `json:"genre"`
+	Description  string `json:"description"`
+	Discount     string `json:"type_of_deal"`
 }
 
 type BatchGameSummaryResponse struct {
@@ -52,10 +53,11 @@ func (bse *BatchSummaryExtractor) summarize(ctx context.Context, pagesConcatenat
 
 1. Output MUST match the requested JSON schema.
 2. For each <page> input, output exactly one game object in the "games" array, maintaining the exact sequence.
-3. "title": Extract the game title. If missing, return "".
-4. "genre": Extract standard gameplay genres (e.g., "Action, RPG"). STRICTLY DO NOT use promotional terms like "Giveaway", "Free", or "Sale" as genres. If no genre is listed, return "".
-5. "description": Write a concise 1-2 sentence summary of what the game is, concatenated by a dot. If missing, return "".
-6. "type_of_deal": Extract the pricing or discount status (e.g., "100% OFF / Free", "50% OFF"). If missing, return "".`
+3. "game_detected": Set to 'true' only if the page describes or references at least one specific video game (with a recognizable title or concrete game details). Set to 'false' if the page contains only generic site/store/promo information, articles about gaming trends/hardware/industry news without a specific game, or unrelated content.
+4. "title": Extract the specific game title. If "game_detected" is 'false' or the title is missing, return "". Do not use store slogans, category names, or generic terms (e.g., "Indie Games", "Weekend Deal") as titles.
+5. "genre": Extract standard gameplay genres (e.g., "Action, RPG"). STRICTLY DO NOT use promotional terms (e.g., "Giveaway", "Free", "Sale") or platforms/tags as genres. If "game_detected" is 'false' or no genre is listed, return "".
+6. "description": Write a concise 1–2 sentence summary of what the game is, joined with a single period per sentence. If "game_detected" is 'false' or game details are missing, return "". Do not summarize generic page text or promotional offers.
+7. "type_of_deal": Extract the pricing or discount status (e.g., "100% OFF / Free", "50% OFF"). If "game_detected" is 'false' or no pricing/deal info is present, return "".`
 
 	userPrompt := fmt.Sprintf("Extract data for the following pages:\n\n%s", pagesConcatenated)
 

@@ -51,10 +51,16 @@ spec:
             httpGet:
               path: /health
               port: http
+            periodSeconds: 10
+            timeoutSeconds: 8      # longer than readiness timeout
+            failureThreshold: 5    # only restart after sustained unresponsiveness
           readinessProbe:
             httpGet:
               path: /health
               port: http
+            timeoutSeconds: 5      # up from default 1s
+            failureThreshold: 3    # unready after 3 failures (~15s+)
+            successThreshold: 1
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:   

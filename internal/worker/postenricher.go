@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -120,6 +119,14 @@ func (pe PostEnricher) Do(ctx context.Context) {
 }
 
 func (pe PostEnricher) processPost(ctx context.Context, post db.Post, gameSummary data.GameSummary) error {
+	if !gameSummary.GameDetected {
+		err := pe.storage.StorePostState(ctx, post.Id, db.PostProcessedState)
+		if err != nil {
+			log.Println(err)
+			return err
+		}
+		return nil
+	}
 	err := pe.storage.UpdatePostDescription(ctx, post.Id, buildDescription(gameSummary))
 	if err != nil {
 		log.Println(err)
@@ -134,9 +141,24 @@ func (pe PostEnricher) processPost(ctx context.Context, post db.Post, gameSummar
 }
 
 func buildDescription(gameSummary data.GameSummary) string {
-	title := strings.TrimSpace(gameSummary.Title)
-	discount := strings.TrimSpace(gameSummary.Discount)
-	genre := strings.TrimSpace(gameSummary.Genre)
-	description := strings.TrimSpace(gameSummary.Description)
-	return fmt.Sprintf("%s\n\n%s\n\nGenre: %s\n\nDescription: %s\n", title, discount, genre, description)
+	var result strings.Builder
+
+	result.WriteString(strings.TrimSpace(gameSummary.Title))
+	result.WriteString("\n\n")
+	if gameSummary.Discount != "" {
+		result.WriteString(strings.TrimSpace(gameSummary.Discount))
+		result.WriteString("\n\n")
+	}
+	if gameSummary.Genre != "" {
+		result.WriteString("Genre: ")
+		result.WriteString(strings.TrimSpace(gameSummary.Genre))
+		result.WriteString("\n\n")
+	}
+	if gameSummary.Description != "" {
+		result.WriteString("Description: ")
+		result.WriteString(strings.TrimSpace(gameSummary.Description))
+		result.WriteString("\n")
+	}
+
+	return result.String()
 }

@@ -43,7 +43,7 @@ func sendMessage(bot *bot.Bot, chatId int, message string) error {
 	return bot.SendMsgWithMarkdown(int64(chatId), message)
 }
 
-func setupServer(ctx context.Context, bot *bot.Bot, storage *db.SqliteStorage) {
+func setupServer(ctx context.Context, bot *bot.Bot, storage *db.SqliteStorage, postWatcher worker.PostWatcher) {
 	http.Handle("/metrics", promhttp.Handler())
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "OK")
@@ -97,6 +97,18 @@ func setupServer(ctx context.Context, bot *bot.Bot, storage *db.SqliteStorage) {
 			log.Println("Message sent to ", s.ChatID)
 			bot.SendMsg(s.ChatID, message)
 		}
+	})
+
+	http.HandleFunc("/fetch", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		ctx := r.Context()
+
+		postWatcher.Do(ctx)
+
+		fmt.Fprintf(w, "Fetched triggered")
 	})
 
 	port, ok := os.LookupEnv("PORT")
@@ -154,21 +166,23 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	go setupServer(ctx, bot, storage)
-
 	scheduler, err := worker.NewScheduler()
 	if err != nil {
 		log.Panic(err)
 	}
+	postWatcher := worker.NewPostWatcher(PostWatchInterval, storage, linkFetcher)
+	err = scheduler.Add(ctx, postWatcher)
+	if err != nil {
+		log.Panic(err)
+	}
+
+	go setupServer(ctx, bot, storage, postWatcher)
+
 	err = scheduler.Add(ctx, worker.NewLogsCleaner(WeeklyCron, storage))
 	if err != nil {
 		log.Panic(err)
 	}
 
-	err = scheduler.Add(ctx, worker.NewPostWatcher(PostWatchInterval, storage, linkFetcher))
-	if err != nil {
-		log.Panic(err)
-	}
 	err = scheduler.Add(ctx, worker.NewPostEnricher(PostDeliveryInterval, storage, &htmlExtractor, &summarizer))
 	if err != nil {
 		log.Panic(err)
